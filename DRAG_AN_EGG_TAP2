@@ -2,20 +2,62 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local benchRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Game"):WaitForChild("BenchPress")
 
 -- ==========================================
--- PENGATURAN (BISA DI-ADJUST)
+-- ANTI-STACKING (BERSIHKAN SCRIPT LAMA)
 -- ==========================================
-local autoPressEnabled = true
-local PRESS_DELAY = 1.0 -- Delay (detik) setelah tombol x2 ungu muncul sebelum ditekan
+local env = (typeof(getgenv) == "function" and getgenv()) or _G
+if typeof(env.__BenchAreasHubCleanup) == "function" then
+	pcall(env.__BenchAreasHubCleanup)
+end
+
+local activeConnections = {}
+local destroyed = false
+
+local function trackConn(conn)
+	table.insert(activeConnections, conn)
+	return conn
+end
+
+-- ==========================================
+-- PENGATURAN UTAMA (BISA DI-ADJUST)
+-- ==========================================
+local autoPressEnabled = true      -- Auto Bench x2 Ungu
+local antiAfkEnabled = true        -- Anti-AFK (Default ON)
+
+local PRESS_DELAY = 1.0            -- Delay (detik) sebelum menekan tombol x2 ungu
+local TOGGLE_KEY = Enum.KeyCode.Equals -- Keybind PC "=" untuk toggle Bench x2
 local GLOBAL_COOLDOWN = 0.08
 local PER_OBJECT_COOLDOWN = 0.25
 
--- Kata kunci yang dilarang keras (mencegah kepencet Shop, dll.)
+local RUN_SPEED = 145              -- Kecepatan auto run menuju CooldownZone (studs/detik)
+local SAFE_GUARD_DISTANCE = 32     -- Jarak aman minimal dari setiap Guard (studs)
+local HARD_GUARD_BUFFER = 24       -- Batas keras agar Guard tidak bisa menyentuh player
+local ARRIVE_DISTANCE = 7          -- Jarak dianggap sudah sampai di CooldownZone
+
+-- Urutan 15 Model Area di Workspace/Map/Areas
+local AREA_ORDER = {
+	"Forest",
+	"Beach",
+	"Desert",
+	"Jungle",
+	"Ice",
+	"Volcano",
+	"Ocean",
+	"Farmland",
+	"Rainbow",
+	"CherryBlossom",
+	"TitanTemple",
+	"MagmaPeaks",
+	"Heaven",
+	"CrystalCavern",
+	"EnchantedForest",
+}
+
 local BLOCKED_KEYWORDS = {
 	"shop", "store", "robux", "gamepass", "pass", "starter", "pack",
 	"gift", "free", "claim", "sell", "invite", "friend", "strength",
@@ -24,19 +66,38 @@ local BLOCKED_KEYWORDS = {
 	"top", "leaderboard", "chat", "emote", "backpack"
 }
 
--- Kata kunci positif yang mendukung target x2 / bench tap
 local POSITIVE_KEYWORDS = {
 	"x2", "2x", "bench", "tap", "click", "boost", "multiplier", "multi"
 }
 
-local lastGlobalFire = 0
-local lastObjectFire = setmetatable({}, { __mode = "k" })
-local lastSeenPosMap = setmetatable({}, { __mode = "k" })
-local wasVisibleMap = setmetatable({}, { __mode = "k" })
-local pendingDelayMap = setmetatable({}, { __mode = "k" })
+-- ==========================================
+-- REFERENSI REMOTE & PATH AMAN
+-- ==========================================
+local function getBenchRemote()
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	local gameFolder = remotes and remotes:FindFirstChild("Game")
+	return gameFolder and gameFolder:FindFirstChild("BenchPress")
+end
+
+local function getAreasFolder()
+	local mapFolder = workspace:FindFirstChild("Map")
+	return mapFolder and mapFolder:FindFirstChild("Areas")
+end
+
+local function getCooldownZone()
+	return workspace:FindFirstChild("CooldownZone") or workspace:FindFirstChild("CooldownZone", true)
+end
+
+local function getCharacterParts()
+	local char = player.Character
+	if not char then return nil, nil, nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return char, hrp, hum
+end
 
 -- ==========================================
--- UI MOBILE (DRAG, RESIZE, MINIMIZE, ON/OFF)
+-- UI PARENT & KONSTRUKSI PANEL
 -- ==========================================
 local function getUiParent()
 	if typeof(gethui) == "function" then
@@ -51,24 +112,25 @@ local function getUiParent()
 end
 
 local uiParent = getUiParent()
-local oldUi = uiParent:FindFirstChild("MobileBenchX2UI")
+local oldUi = uiParent:FindFirstChild("BenchAreasHubUI")
 if oldUi then oldUi:Destroy() end
 
 local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "MobileBenchX2UI"
+screenGui.Name = "BenchAreasHubUI"
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = uiParent
 
-local MIN_W, MIN_H = 165, 84
-local MAX_W, MAX_H = 320, 165
+local MIN_W, MIN_H = 265, 220
+local MAX_W, MAX_H = 520, 560
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.fromOffset(185, 96)
-mainFrame.Position = UDim2.fromScale(0.74, 0.22)
-mainFrame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+mainFrame.Size = UDim2.fromOffset(315, 345)
+mainFrame.Position = UDim2.fromScale(0.62, 0.16)
+mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
 mainFrame.Active = true
 mainFrame.Parent = screenGui
 
@@ -77,14 +139,15 @@ mainCorner.CornerRadius = UDim.new(0, 10)
 mainCorner.Parent = mainFrame
 
 local mainStroke = Instance.new("UIStroke")
-mainStroke.Color = Color3.fromRGB(130, 80, 210)
+mainStroke.Color = Color3.fromRGB(115, 82, 200)
 mainStroke.Thickness = 1.2
 mainStroke.Parent = mainFrame
 
+-- Header Bar (Draggable)
 local header = Instance.new("Frame")
 header.Name = "Header"
-header.Size = UDim2.new(1, 0, 0, 28)
-header.BackgroundColor3 = Color3.fromRGB(35, 38, 48)
+header.Size = UDim2.new(1, 0, 0, 32)
+header.BackgroundColor3 = Color3.fromRGB(32, 35, 45)
 header.BorderSizePixel = 0
 header.Active = true
 header.Parent = mainFrame
@@ -94,10 +157,10 @@ headerCorner.CornerRadius = UDim.new(0, 10)
 headerCorner.Parent = header
 
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, -38, 1, 0)
+titleLabel.Size = UDim2.new(1, -46, 1, 0)
 titleLabel.Position = UDim2.fromOffset(10, 0)
 titleLabel.BackgroundTransparency = 1
-titleLabel.Text = "Bench x2"
+titleLabel.Text = "Bench x2 & Areas Hub"
 titleLabel.TextColor3 = Color3.fromRGB(240, 244, 248)
 titleLabel.TextSize = 13
 titleLabel.Font = Enum.Font.GothamBold
@@ -106,8 +169,8 @@ titleLabel.Parent = header
 
 local minimizeBtn = Instance.new("TextButton")
 minimizeBtn.Name = "MinimizeBtn"
-minimizeBtn.Size = UDim2.fromOffset(24, 22)
-minimizeBtn.Position = UDim2.new(1, -28, 0.5, -11)
+minimizeBtn.Size = UDim2.fromOffset(26, 22)
+minimizeBtn.Position = UDim2.new(1, -32, 0.5, -11)
 minimizeBtn.BackgroundColor3 = Color3.fromRGB(52, 57, 72)
 minimizeBtn.Text = "-"
 minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -115,95 +178,161 @@ minimizeBtn.TextSize = 16
 minimizeBtn.Font = Enum.Font.GothamBold
 minimizeBtn.Parent = header
 
-local minCorner = Instance.new("UICorner")
-minCorner.CornerRadius = UDim.new(0, 6)
-minCorner.Parent = minimizeBtn
+local minBtnCorner = Instance.new("UICorner")
+minBtnCorner.CornerRadius = UDim.new(0, 6)
+minBtnCorner.Parent = minimizeBtn
 
-local toggleBtn = Instance.new("TextButton")
-toggleBtn.Name = "ToggleBtn"
-toggleBtn.Size = UDim2.new(1, -18, 1, -40)
-toggleBtn.Position = UDim2.fromOffset(9, 33)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
-toggleBtn.Text = "ON"
-toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleBtn.TextSize = 16
-toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.Parent = mainFrame
+-- Baris Tombol Toggle (Bench x2 + Anti-AFK)
+local toggleBar = Instance.new("Frame")
+toggleBar.Name = "ToggleBar"
+toggleBar.Size = UDim2.new(1, -16, 0, 34)
+toggleBar.Position = UDim2.fromOffset(8, 38)
+toggleBar.BackgroundTransparency = 1
+toggleBar.Parent = mainFrame
 
-local toggleCorner = Instance.new("UICorner")
-toggleCorner.CornerRadius = UDim.new(0, 8)
-toggleCorner.Parent = toggleBtn
+local benchToggleBtn = Instance.new("TextButton")
+benchToggleBtn.Name = "BenchToggleBtn"
+benchToggleBtn.Size = UDim2.new(0.5, -4, 1, 0)
+benchToggleBtn.Position = UDim2.fromOffset(0, 0)
+benchToggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
+benchToggleBtn.Text = "x2 Tap: ON"
+benchToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+benchToggleBtn.TextSize = 12
+benchToggleBtn.Font = Enum.Font.GothamBold
+benchToggleBtn.Parent = toggleBar
 
+local benchToggleCorner = Instance.new("UICorner")
+benchToggleCorner.CornerRadius = UDim.new(0, 7)
+benchToggleCorner.Parent = benchToggleBtn
+
+local afkToggleBtn = Instance.new("TextButton")
+afkToggleBtn.Name = "AfkToggleBtn"
+afkToggleBtn.Size = UDim2.new(0.5, -4, 1, 0)
+afkToggleBtn.Position = UDim2.new(0.5, 4, 0, 0)
+afkToggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
+afkToggleBtn.Text = "Anti-AFK: ON"
+afkToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+afkToggleBtn.TextSize = 12
+afkToggleBtn.Font = Enum.Font.GothamBold
+afkToggleBtn.Parent = toggleBar
+
+local afkToggleCorner = Instance.new("UICorner")
+afkToggleCorner.CornerRadius = UDim.new(0, 7)
+afkToggleCorner.Parent = afkToggleBtn
+
+-- Status Bar
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Name = "StatusLabel"
+statusLabel.Size = UDim2.new(1, -16, 0, 20)
+statusLabel.Position = UDim2.fromOffset(8, 76)
+statusLabel.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+statusLabel.Text = " Siap | Guard Safe: " .. tostring(SAFE_GUARD_DISTANCE) .. " studs"
+statusLabel.TextColor3 = Color3.fromRGB(190, 200, 218)
+statusLabel.TextSize = 11
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statusLabel.Parent = mainFrame
+
+local statusCorner = Instance.new("UICorner")
+statusCorner.CornerRadius = UDim.new(0, 5)
+statusCorner.Parent = statusLabel
+
+-- Daftar Areas (Scrollable)
+local areaScroll = Instance.new("ScrollingFrame")
+areaScroll.Name = "AreaScroll"
+areaScroll.Size = UDim2.new(1, -16, 1, -122)
+areaScroll.Position = UDim2.fromOffset(8, 102)
+areaScroll.BackgroundColor3 = Color3.fromRGB(27, 29, 37)
+areaScroll.BorderSizePixel = 0
+areaScroll.ScrollBarThickness = 5
+areaScroll.ScrollBarImageColor3 = Color3.fromRGB(115, 82, 200)
+areaScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+areaScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+areaScroll.Parent = mainFrame
+
+local scrollCorner = Instance.new("UICorner")
+scrollCorner.CornerRadius = UDim.new(0, 8)
+scrollCorner.Parent = areaScroll
+
+local scrollPadding = Instance.new("UIPadding")
+scrollPadding.PaddingTop = UDim.new(0, 6)
+scrollPadding.PaddingBottom = UDim.new(0, 6)
+scrollPadding.PaddingLeft = UDim.new(0, 6)
+scrollPadding.PaddingRight = UDim.new(0, 8)
+scrollPadding.Parent = areaScroll
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 5)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = areaScroll
+
+-- Handle Resize di pojok kanan bawah
 local resizeHandle = Instance.new("TextButton")
 resizeHandle.Name = "ResizeHandle"
-resizeHandle.Size = UDim2.fromOffset(18, 18)
-resizeHandle.Position = UDim2.new(1, -18, 1, -18)
-resizeHandle.BackgroundColor3 = Color3.fromRGB(70, 76, 92)
+resizeHandle.Size = UDim2.fromOffset(20, 20)
+resizeHandle.Position = UDim2.new(1, -20, 1, -20)
+resizeHandle.BackgroundColor3 = Color3.fromRGB(70, 76, 94)
 resizeHandle.Text = "↘"
-resizeHandle.TextColor3 = Color3.fromRGB(220, 225, 235)
-resizeHandle.TextSize = 11
+resizeHandle.TextColor3 = Color3.fromRGB(225, 230, 240)
+resizeHandle.TextSize = 12
 resizeHandle.Font = Enum.Font.GothamBold
+resizeHandle.ZIndex = 5
 resizeHandle.Parent = mainFrame
 
 local resizeCorner = Instance.new("UICorner")
 resizeCorner.CornerRadius = UDim.new(0, 6)
 resizeCorner.Parent = resizeHandle
 
+-- Ikon Minimize Kecil Kotak
 local miniIcon = Instance.new("TextButton")
 miniIcon.Name = "MiniIcon"
-miniIcon.Size = UDim2.fromOffset(48, 48)
-miniIcon.Position = UDim2.fromScale(0.86, 0.22)
-miniIcon.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
-miniIcon.Text = "x2"
+miniIcon.Size = UDim2.fromOffset(44, 44)
+miniIcon.Position = UDim2.fromScale(0.86, 0.2)
+miniIcon.BackgroundColor3 = Color3.fromRGB(36, 40, 54)
+miniIcon.Text = "HUB"
 miniIcon.TextColor3 = Color3.fromRGB(255, 255, 255)
-miniIcon.TextSize = 14
+miniIcon.TextSize = 12
 miniIcon.Font = Enum.Font.GothamBold
 miniIcon.Visible = false
 miniIcon.Active = true
 miniIcon.Parent = screenGui
 
 local miniCorner = Instance.new("UICorner")
-miniCorner.CornerRadius = UDim.new(1, 0)
+miniCorner.CornerRadius = UDim.new(0, 8) -- Bentuk kotak dengan sudut sedikit membulat
 miniCorner.Parent = miniIcon
 
 local miniStroke = Instance.new("UIStroke")
-miniStroke.Color = Color3.fromRGB(255, 255, 255)
-miniStroke.Thickness = 1.5
+miniStroke.Color = Color3.fromRGB(130, 90, 225)
+miniStroke.Thickness = 1.6
 miniStroke.Parent = miniIcon
 
-local function refreshToggleVisual()
-	if autoPressEnabled then
-		toggleBtn.Text = "ON"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
-		miniIcon.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
-	else
-		toggleBtn.Text = "OFF"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
-		miniIcon.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+local function setStatus(msg)
+	if statusLabel and statusLabel.Parent then
+		statusLabel.Text = " " .. tostring(msg)
 	end
 end
 
-toggleBtn.MouseButton1Click:Connect(function()
-	autoPressEnabled = not autoPressEnabled
-	refreshToggleVisual()
-end)
+local function refreshTogglesUI()
+	benchToggleBtn.Text = autoPressEnabled and "x2 Tap: ON" or "x2 Tap: OFF"
+	benchToggleBtn.BackgroundColor3 = autoPressEnabled
+		and Color3.fromRGB(46, 160, 67)
+		or Color3.fromRGB(180, 55, 55)
 
-minimizeBtn.MouseButton1Click:Connect(function()
-	miniIcon.Position = mainFrame.Position
-	mainFrame.Visible = false
-	miniIcon.Visible = true
-end)
+	afkToggleBtn.Text = antiAfkEnabled and "Anti-AFK: ON" or "Anti-AFK: OFF"
+	afkToggleBtn.BackgroundColor3 = antiAfkEnabled
+		and Color3.fromRGB(46, 160, 67)
+		or Color3.fromRGB(180, 55, 55)
+end
 
-miniIcon.MouseButton1Click:Connect(function()
-	mainFrame.Position = miniIcon.Position
-	miniIcon.Visible = false
-	mainFrame.Visible = true
-end)
-
+-- ==========================================
+-- DRAG, RESIZE & MINIMIZE (PC + MOBILE)
+-- ==========================================
 local draggingTarget = nil
 local dragInput = nil
 local dragStartPos = Vector2.zero
 local frameStartPos = UDim2.new()
+local miniDragged = false
 
 local resizing = false
 local resizeInput = nil
@@ -220,38 +349,42 @@ local function isPointerMove(input)
 		or input.UserInputType == Enum.UserInputType.MouseMovement
 end
 
-header.InputBegan:Connect(function(input)
+trackConn(header.InputBegan:Connect(function(input)
 	if isPointerDown(input) and not resizing then
 		draggingTarget = mainFrame
 		dragInput = input
 		dragStartPos = input.Position
 		frameStartPos = mainFrame.Position
 	end
-end)
+end))
 
-miniIcon.InputBegan:Connect(function(input)
+trackConn(miniIcon.InputBegan:Connect(function(input)
 	if isPointerDown(input) then
 		draggingTarget = miniIcon
 		dragInput = input
 		dragStartPos = input.Position
 		frameStartPos = miniIcon.Position
+		miniDragged = false
 	end
-end)
+end))
 
-resizeHandle.InputBegan:Connect(function(input)
+trackConn(resizeHandle.InputBegan:Connect(function(input)
 	if isPointerDown(input) then
 		resizing = true
 		resizeInput = input
 		resizeStartPos = input.Position
 		resizeStartSize = Vector2.new(mainFrame.AbsoluteSize.X, mainFrame.AbsoluteSize.Y)
 	end
-end)
+end))
 
-UserInputService.InputChanged:Connect(function(input)
+trackConn(UserInputService.InputChanged:Connect(function(input)
 	if not isPointerMove(input) then return end
 
 	if draggingTarget and input == dragInput then
 		local delta = input.Position - dragStartPos
+		if draggingTarget == miniIcon and delta.Magnitude > 6 then
+			miniDragged = true
+		end
 		draggingTarget.Position = UDim2.new(
 			frameStartPos.X.Scale,
 			frameStartPos.X.Offset + delta.X,
@@ -264,9 +397,9 @@ UserInputService.InputChanged:Connect(function(input)
 		local newH = math.clamp(resizeStartSize.Y + delta.Y, MIN_H, MAX_H)
 		mainFrame.Size = UDim2.fromOffset(newW, newH)
 	end
-end)
+end))
 
-UserInputService.InputEnded:Connect(function(input)
+trackConn(UserInputService.InputEnded:Connect(function(input)
 	if input == dragInput then
 		draggingTarget = nil
 		dragInput = nil
@@ -275,11 +408,485 @@ UserInputService.InputEnded:Connect(function(input)
 		resizing = false
 		resizeInput = nil
 	end
-end)
+end))
+
+trackConn(minimizeBtn.MouseButton1Click:Connect(function()
+	miniIcon.Position = mainFrame.Position
+	mainFrame.Visible = false
+	miniIcon.Visible = true
+end))
+
+trackConn(miniIcon.MouseButton1Click:Connect(function()
+	if miniDragged then
+		miniDragged = false
+		return
+	end
+	mainFrame.Position = miniIcon.Position
+	miniIcon.Visible = false
+	mainFrame.Visible = true
+end))
 
 -- ==========================================
--- DETEKSI KHUSUS TOMBOL x2 UNGU
+-- FITUR 1: ANTI-AFK (DEFAULT AUTO ON)
 -- ==========================================
+local function triggerAntiAfkPulse()
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new(0, 0))
+	end)
+end
+
+local function disableBuiltInIdledConnections()
+	if typeof(getconnections) == "function" then
+		pcall(function()
+			for _, conn in ipairs(getconnections(player.Idled)) do
+				if conn.Disable then
+					conn:Disable()
+				end
+			end
+		end)
+	end
+end
+
+if antiAfkEnabled then
+	disableBuiltInIdledConnections()
+end
+
+trackConn(player.Idled:Connect(function()
+	if not antiAfkEnabled then return end
+	triggerAntiAfkPulse()
+	setStatus("Anti-AFK aktif (mencegah kick idle)")
+end))
+
+-- Backup heartbeat berkala tiap 90 detik agar tetap terjaga di PC & Mobile Delta
+task.spawn(function()
+	while not destroyed do
+		task.wait(90)
+		if destroyed then break end
+		if antiAfkEnabled then
+			disableBuiltInIdledConnections()
+			triggerAntiAfkPulse()
+		end
+	end
+end)
+
+trackConn(afkToggleBtn.MouseButton1Click:Connect(function()
+	antiAfkEnabled = not antiAfkEnabled
+	if antiAfkEnabled then
+		disableBuiltInIdledConnections()
+		triggerAntiAfkPulse()
+		setStatus("Anti-AFK dinyalakan")
+	else
+		setStatus("Anti-AFK dimatikan")
+	end
+	refreshTogglesUI()
+end))
+
+-- ==========================================
+-- FITUR 2: TELEPORT & AUTO RUN + DODGE GUARD
+-- ==========================================
+local activeRunArea = nil
+local runButtonsMap = {}
+local savedWalkSpeed = nil
+
+-- Ambil posisi model Guard secara dinamis (apapun nama model di dalam Model Guard)
+local function getGuardPositionFromArea(areaModel)
+	if not areaModel then return nil end
+	local guardContainer = areaModel:FindFirstChild("Guard")
+	if not guardContainer then return nil end
+
+	-- Cari model anak di dalam Guard (misal: EnchantedLion, dll.)
+	for _, child in ipairs(guardContainer:GetChildren()) do
+		if child:IsA("Model") then
+			local hrp = child:FindFirstChild("HumanoidRootPart")
+				or child.PrimaryPart
+				or child:FindFirstChildWhichIsA("BasePart", true)
+			if hrp then
+				return hrp.Position, child
+			end
+			local ok, pivot = pcall(function() return child:GetPivot() end)
+			if ok and pivot then
+				return pivot.Position, child
+			end
+		elseif child:IsA("BasePart") then
+			return child.Position, child
+		end
+	end
+
+	local ok, pivot = pcall(function() return guardContainer:GetPivot() end)
+	if ok and pivot then
+		return pivot.Position, guardContainer
+	end
+	return nil
+end
+
+-- Kumpulkan semua posisi Guard aktif dari seluruh folder Workspace/Map/Areas
+local function getAllGuardPositions(priorityAreaName)
+	local guards = {}
+	local areasFolder = getAreasFolder()
+	if not areasFolder then return guards end
+
+	for _, area in ipairs(areasFolder:GetChildren()) do
+		if area:IsA("Model") then
+			local pos, modelRef = getGuardPositionFromArea(area)
+			if pos then
+				table.insert(guards, {
+					areaName = area.Name,
+					position = pos,
+					model = modelRef,
+					isPriority = (area.Name == priorityAreaName),
+				})
+			end
+		end
+	end
+
+	return guards
+end
+
+local function getAreaSafeTeleportCFrame(areaModel)
+	local targetPos = nil
+
+	local bounds = areaModel:FindFirstChild("Bounds")
+	local nests = areaModel:FindFirstChild("Nests")
+
+	if nests and nests:IsA("Model") then
+		local ok, cf = pcall(function() return nests:GetPivot() end)
+		if ok and cf then
+			targetPos = cf.Position + Vector3.new(0, 5, 0)
+		end
+	end
+
+	if not targetPos and bounds and bounds:IsA("BasePart") then
+		targetPos = bounds.Position + Vector3.new(0, (bounds.Size.Y * 0.5) + 4, 0)
+	end
+
+	if not targetPos then
+		local ok, cf = pcall(function() return areaModel:GetPivot() end)
+		if ok and cf then
+			targetPos = cf.Position + Vector3.new(0, 6, 0)
+		end
+	end
+
+	if not targetPos then return nil end
+
+	-- Jika titik TP terlalu dekat dengan Guard area tersebut, geser ke jarak aman
+	local guardPos = getGuardPositionFromArea(areaModel)
+	if guardPos then
+		local diffXZ = Vector3.new(targetPos.X - guardPos.X, 0, targetPos.Z - guardPos.Z)
+		if diffXZ.Magnitude < SAFE_GUARD_DISTANCE then
+			local awayDir = diffXZ.Magnitude > 0.1 and diffXZ.Unit or Vector3.new(1, 0, 0)
+			targetPos = Vector3.new(
+				guardPos.X + awayDir.X * (SAFE_GUARD_DISTANCE + 4),
+				targetPos.Y,
+				guardPos.Z + awayDir.Z * (SAFE_GUARD_DISTANCE + 4)
+			)
+		end
+	end
+
+	return CFrame.new(targetPos)
+end
+
+local function updateRunButtonVisuals()
+	for areaName, btn in pairs(runButtonsMap) do
+		if activeRunArea == areaName then
+			btn.Text = "STOP"
+			btn.BackgroundColor3 = Color3.fromRGB(210, 75, 45)
+		else
+			btn.Text = "RUN"
+			btn.BackgroundColor3 = Color3.fromRGB(56, 145, 220)
+		end
+	end
+end
+
+local function stopAutoRun(reasonText)
+	if not activeRunArea then return end
+	activeRunArea = nil
+
+	local _, hrp, hum = getCharacterParts()
+	if hum and savedWalkSpeed then
+		pcall(function()
+			hum.WalkSpeed = savedWalkSpeed
+		end)
+	end
+	savedWalkSpeed = nil
+
+	if hrp then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+	end
+
+	updateRunButtonVisuals()
+	if reasonText then
+		setStatus(reasonText)
+	end
+end
+
+local function teleportToArea(areaName)
+	stopAutoRun()
+
+	local areasFolder = getAreasFolder()
+	if not areasFolder then
+		setStatus("Folder Workspace/Map/Areas tidak ditemukan")
+		return
+	end
+
+	local areaModel = areasFolder:FindFirstChild(areaName)
+	if not areaModel then
+		setStatus("Area tidak ditemukan: " .. areaName)
+		return
+	end
+
+	local _, hrp = getCharacterParts()
+	if not hrp then
+		setStatus("Karakter belum siap")
+		return
+	end
+
+	local targetCFrame = getAreaSafeTeleportCFrame(areaModel)
+	if targetCFrame then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = targetCFrame
+		setStatus("Teleport ke " .. areaName)
+	else
+		setStatus("Gagal membaca posisi " .. areaName)
+	end
+end
+
+local function toggleAutoRunForArea(areaName)
+	if activeRunArea == areaName then
+		stopAutoRun("Auto Run dihentikan")
+		return
+	end
+
+	local cooldownZone = getCooldownZone()
+	if not cooldownZone then
+		setStatus("Part CooldownZone tidak ditemukan di Workspace")
+		return
+	end
+
+	local _, _, hum = getCharacterParts()
+	if hum and not savedWalkSpeed then
+		savedWalkSpeed = hum.WalkSpeed
+	end
+
+	activeRunArea = areaName
+	updateRunButtonVisuals()
+	setStatus("Auto Run (" .. areaName .. ") -> CooldownZone")
+end
+
+-- Raycast ke tanah agar ketinggian Y tetap rapi saat lari cepat
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function getGroundedY(posXZ, currentY, char, guardModels)
+	local excludeList = { char }
+	for _, g in ipairs(guardModels) do
+		if g.model then
+			table.insert(excludeList, g.model)
+		end
+	end
+	rayParams.FilterDescendantsInstances = excludeList
+
+	local origin = Vector3.new(posXZ.X, currentY + 14, posXZ.Z)
+	local result = workspace:Raycast(origin, Vector3.new(0, -45, 0), rayParams)
+	if result then
+		return result.Position.Y + 3.2
+	end
+	return currentY
+end
+
+-- Loop Auto Run + Penghindaran Setiap Guard
+trackConn(RunService.Heartbeat:Connect(function(dt)
+	if not activeRunArea then return end
+
+	local char, hrp, hum = getCharacterParts()
+	if not char or not hrp or not hum or hum.Health <= 0 then
+		stopAutoRun("Auto Run berhenti (karakter reset)")
+		return
+	end
+
+	local cooldownZone = getCooldownZone()
+	if not cooldownZone then
+		stopAutoRun("CooldownZone tidak ditemukan")
+		return
+	end
+
+	local targetPos = cooldownZone:IsA("BasePart")
+		and cooldownZone.Position
+		or cooldownZone:GetPivot().Position
+
+	local myPos = hrp.Position
+	local toTargetXZ = Vector3.new(targetPos.X - myPos.X, 0, targetPos.Z - myPos.Z)
+	local distToTarget = toTargetXZ.Magnitude
+
+	-- Cek apakah sudah menyentuh / masuk CooldownZone
+	local arriveThreshold = ARRIVE_DISTANCE
+	if cooldownZone:IsA("BasePart") then
+		arriveThreshold = math.max(ARRIVE_DISTANCE, math.min(cooldownZone.Size.X, cooldownZone.Size.Z) * 0.45)
+	end
+
+	if distToTarget <= arriveThreshold then
+		hrp.CFrame = CFrame.new(targetPos.X, math.max(myPos.Y, targetPos.Y + 3.5), targetPos.Z)
+		stopAutoRun("Sampai di CooldownZone!")
+		return
+	end
+
+	local desiredDir = toTargetXZ.Unit
+	local guards = getAllGuardPositions(activeRunArea)
+
+	-- Hitung vektor menghindar dari semua Guard agar tidak pernah tersentuh
+	local avoidVec = Vector3.zero
+	local closestGuardDist = math.huge
+
+	for _, g in ipairs(guards) do
+		local gPos = g.position
+		local awayXZ = Vector3.new(myPos.X - gPos.X, 0, myPos.Z - gPos.Z)
+		local gDist = awayXZ.Magnitude
+		if gDist < closestGuardDist then
+			closestGuardDist = gDist
+		end
+
+		local safeRadius = g.isPriority and (SAFE_GUARD_DISTANCE + 4) or SAFE_GUARD_DISTANCE
+		if gDist < safeRadius + 10 then
+			local awayDir = (gDist > 0.05) and awayXZ.Unit or Vector3.new(1, 0, 0)
+
+			-- Pilih arah belok samping (kiri/kanan) yang tetap searah menuju CooldownZone
+			local leftPerp = Vector3.new(-awayDir.Z, 0, awayDir.X)
+			local rightPerp = Vector3.new(awayDir.Z, 0, -awayDir.X)
+			local sidestep = (leftPerp:Dot(desiredDir) >= rightPerp:Dot(desiredDir)) and leftPerp or rightPerp
+
+			local urgency = math.clamp((safeRadius + 10 - gDist) / safeRadius, 0.2, 3.5)
+			avoidVec += (awayDir * (urgency * 2.4)) + (sidestep * (urgency * 1.45))
+		end
+	end
+
+	local moveDir = desiredDir
+	if avoidVec.Magnitude > 0.01 then
+		-- Semakin dekat dengan Guard, semakin kuat prioritas menghindar
+		local targetWeight = (closestGuardDist < SAFE_GUARD_DISTANCE) and 0.45 or 1.0
+		local combined = (desiredDir * targetWeight) + avoidVec
+		if combined.Magnitude > 0.01 then
+			moveDir = combined.Unit
+		end
+	end
+
+	-- Jalankan karakter dengan sangat cepat + jaga jarak aman keras dari Guard
+	local stepDist = math.min(RUN_SPEED * math.clamp(dt, 0.001, 0.05), math.max(distToTarget, 1))
+	local nextXZ = Vector3.new(myPos.X + moveDir.X * stepDist, 0, myPos.Z + moveDir.Z * stepDist)
+
+	for _, g in ipairs(guards) do
+		local gPos = g.position
+		local afterDiff = Vector3.new(nextXZ.X - gPos.X, 0, nextXZ.Z - gPos.Z)
+		local afterDist = afterDiff.Magnitude
+		if afterDist < HARD_GUARD_BUFFER then
+			local pushDir = (afterDist > 0.05) and afterDiff.Unit or moveDir
+			nextXZ = Vector3.new(
+				gPos.X + pushDir.X * (HARD_GUARD_BUFFER + 2),
+				0,
+				gPos.Z + pushDir.Z * (HARD_GUARD_BUFFER + 2)
+			)
+		end
+	end
+
+	local nextY = getGroundedY(nextXZ, myPos.Y, char, guards)
+	local nextPos = Vector3.new(nextXZ.X, nextY, nextXZ.Z)
+
+	hum.WalkSpeed = math.max(hum.WalkSpeed, 60)
+	hum:Move(moveDir, false)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(nextPos, nextPos + moveDir)
+end))
+
+-- Bangun baris 1..15 untuk setiap Model di Workspace/Map/Areas
+for index, areaName in ipairs(AREA_ORDER) do
+	local row = Instance.new("Frame")
+	row.Name = "Row_" .. areaName
+	row.LayoutOrder = index
+	row.Size = UDim2.new(1, 0, 0, 30)
+	row.BackgroundColor3 = Color3.fromRGB(35, 38, 49)
+	row.BorderSizePixel = 0
+	row.Parent = areaScroll
+
+	local rowCorner = Instance.new("UICorner")
+	rowCorner.CornerRadius = UDim.new(0, 6)
+	rowCorner.Parent = row
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Size = UDim2.new(1, -112, 1, 0)
+	nameLabel.Position = UDim2.fromOffset(8, 0)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Text = string.format("%d. %s", index, areaName)
+	nameLabel.TextColor3 = Color3.fromRGB(235, 240, 248)
+	nameLabel.TextSize = 12
+	nameLabel.Font = Enum.Font.GothamMedium
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	nameLabel.Parent = row
+
+	local tpBtn = Instance.new("TextButton")
+	tpBtn.Name = "TPBtn"
+	tpBtn.Size = UDim2.fromOffset(46, 22)
+	tpBtn.Position = UDim2.new(1, -100, 0.5, -11)
+	tpBtn.BackgroundColor3 = Color3.fromRGB(110, 72, 195)
+	tpBtn.Text = "TP"
+	tpBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	tpBtn.TextSize = 11
+	tpBtn.Font = Enum.Font.GothamBold
+	tpBtn.Parent = row
+
+	local tpCorner = Instance.new("UICorner")
+	tpCorner.CornerRadius = UDim.new(0, 5)
+	tpCorner.Parent = tpBtn
+
+	local runBtn = Instance.new("TextButton")
+	runBtn.Name = "RunBtn"
+	runBtn.Size = UDim2.fromOffset(46, 22)
+	runBtn.Position = UDim2.new(1, -50, 0.5, -11)
+	runBtn.BackgroundColor3 = Color3.fromRGB(56, 145, 220)
+	runBtn.Text = "RUN"
+	runBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	runBtn.TextSize = 11
+	runBtn.Font = Enum.Font.GothamBold
+	runBtn.Parent = row
+
+	local runCorner = Instance.new("UICorner")
+	runCorner.CornerRadius = UDim.new(0, 5)
+	runCorner.Parent = runBtn
+
+	runButtonsMap[areaName] = runBtn
+
+	trackConn(tpBtn.MouseButton1Click:Connect(function()
+		teleportToArea(areaName)
+	end))
+
+	trackConn(runBtn.MouseButton1Click:Connect(function()
+		toggleAutoRunForArea(areaName)
+	end))
+end
+
+-- ==========================================
+-- FITUR 3: AUTO PRESS TOMBOL x2 UNGU
+-- ==========================================
+local lastGlobalFire = 0
+local lastObjectFire = setmetatable({}, { __mode = "k" })
+local lastSeenPosMap = setmetatable({}, { __mode = "k" })
+local wasVisibleMap = setmetatable({}, { __mode = "k" })
+local pendingDelayMap = setmetatable({}, { __mode = "k" })
+
+trackConn(benchToggleBtn.MouseButton1Click:Connect(function()
+	autoPressEnabled = not autoPressEnabled
+	refreshTogglesUI()
+	setStatus(autoPressEnabled and "Auto Bench x2 dinyalakan" or "Auto Bench x2 dimatikan")
+end))
+
+trackConn(UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
+	if gameProcessedEvent then return end
+	if input.KeyCode == TOGGLE_KEY then
+		autoPressEnabled = not autoPressEnabled
+		refreshTogglesUI()
+		setStatus(autoPressEnabled and "Auto Bench x2: ON (=)" or "Auto Bench x2: OFF (=)")
+	end
+end))
+
 local function containsKeyword(str, list)
 	if not str or str == "" then return false end
 	local lower = string.lower(str)
@@ -425,7 +1032,7 @@ local function isX2ButtonVisible(obj)
 	end
 
 	local guiAncestor = obj:FindFirstAncestorOfClass("ScreenGui")
-	if not guiAncestor or not guiAncestor.Enabled then
+	if not guiAncestor or not guiAncestor.Enabled or guiAncestor == screenGui then
 		return false
 	end
 
@@ -479,9 +1086,12 @@ local function pressNow(obj)
 		end
 	end
 
-	pcall(function()
-		benchRemote:FireServer()
-	end)
+	local benchRemote = getBenchRemote()
+	if benchRemote then
+		pcall(function()
+			benchRemote:FireServer()
+		end)
+	end
 end
 
 local function schedulePressWithDelay(obj)
@@ -498,7 +1108,7 @@ local function schedulePressWithDelay(obj)
 
 		pendingDelayMap[obj] = nil
 
-		if not autoPressEnabled then return end
+		if destroyed or not autoPressEnabled then return end
 		if not obj or not obj.Parent then return end
 		if not isX2ButtonVisible(obj) then return end
 
@@ -506,11 +1116,11 @@ local function schedulePressWithDelay(obj)
 	end)
 end
 
-RunService.Heartbeat:Connect(function()
+trackConn(RunService.Heartbeat:Connect(function()
 	if not autoPressEnabled then return end
 
 	for _, gui in ipairs(playerGui:GetChildren()) do
-		if gui:IsA("ScreenGui") and gui.Enabled then
+		if gui:IsA("ScreenGui") and gui.Enabled and gui ~= screenGui then
 			for _, desc in ipairs(gui:GetDescendants()) do
 				if desc:IsA("GuiObject") then
 					local visibleNow = isX2ButtonVisible(desc)
@@ -533,4 +1143,21 @@ RunService.Heartbeat:Connect(function()
 			end
 		end
 	end
-end)
+end))
+
+-- Fungsi Cleanup saat script di-execute ulang
+env.__BenchAreasHubCleanup = function()
+	destroyed = true
+	stopAutoRun()
+	for _, conn in ipairs(activeConnections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	table.clear(activeConnections)
+	if screenGui and screenGui.Parent then
+		screenGui:Destroy()
+	end
+end
+
+refreshTogglesUI()
