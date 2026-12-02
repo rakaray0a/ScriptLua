@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local VirtualUser = game:GetService("VirtualUser")
+local GuiService = game:GetService("GuiService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -26,18 +27,19 @@ end
 -- ==========================================
 -- PENGATURAN UTAMA (BISA DI-ADJUST)
 -- ==========================================
-local autoPressEnabled = true      -- Auto Bench x2 Ungu
-local antiAfkEnabled = true        -- Anti-AFK (Default ON)
+local autoPressEnabled = true          -- Auto Bench x2 Ungu
+local antiAfkEnabled = true            -- Anti-AFK (Default ON)
+local preventDisconnectEnabled = true  -- Pencegahan disconnect/prompt reconnect
 
-local PRESS_DELAY = 1.0            -- Delay (detik) sebelum menekan tombol x2 ungu
-local TOGGLE_KEY = Enum.KeyCode.Equals -- Keybind PC "=" untuk toggle Bench x2
+local PRESS_DELAY = 1.0                -- Delay (detik) sebelum menekan tombol x2 ungu
+local TOGGLE_KEY = Enum.KeyCode.Equals   -- Keybind PC "=" untuk toggle Bench x2
 local GLOBAL_COOLDOWN = 0.08
 local PER_OBJECT_COOLDOWN = 0.25
 
-local RUN_SPEED = 145              -- Kecepatan auto run menuju CooldownZone (studs/detik)
-local SAFE_GUARD_DISTANCE = 32     -- Jarak aman minimal dari setiap Guard (studs)
-local HARD_GUARD_BUFFER = 24       -- Batas keras agar Guard tidak bisa menyentuh player
-local ARRIVE_DISTANCE = 7          -- Jarak dianggap sudah sampai di CooldownZone
+local RUN_SPEED = 160                  -- Kecepatan auto run menuju CooldownZone (studs/detik)
+local SAFE_GUARD_DISTANCE = 32         -- Jarak aman minimal dari setiap Guard (studs)
+local HARD_GUARD_BUFFER = 24           -- Batas keras agar Guard tidak bisa menyentuh player
+local ARRIVE_DISTANCE = 8              -- Jarak dianggap sudah sampai di CooldownZone
 
 -- Urutan 15 Model Area di Workspace/Map/Areas
 local AREA_ORDER = {
@@ -71,6 +73,55 @@ local POSITIVE_KEYWORDS = {
 }
 
 -- ==========================================
+-- AUTO-EXECUTE SAAT TELEPORT / REJOIN / SERVER BARU
+-- ==========================================
+local function getSelfSourceCode()
+	if typeof(env.__BenchAreasHubSource) == "string" and #env.__BenchAreasHubSource > 0 then
+		return env.__BenchAreasHubSource
+	end
+	if typeof(debug) == "table" and typeof(debug.info) == "function" then
+		local ok, src = pcall(debug.info, 1, "s")
+		if ok and typeof(src) == "string" and string.sub(src, 1, 8) == "loadstring" then
+			return nil
+		end
+	end
+	return nil
+end
+
+local function registerAutoExecute()
+	local queueFn = nil
+	if typeof(queue_on_teleport) == "function" then
+		queueFn = queue_on_teleport
+	elseif typeof(queueonteleport) == "function" then
+		queueFn = queueonteleport
+	elseif syn and typeof(syn.queue_on_teleport) == "function" then
+		queueFn = syn.queue_on_teleport
+	end
+
+	if not queueFn then return end
+
+	local payload = nil
+	local rawSrc = getSelfSourceCode()
+	if rawSrc then
+		payload = rawSrc
+	elseif typeof(env.__BenchAreasHubLoader) == "string" and #env.__BenchAreasHubLoader > 0 then
+		payload = env.__BenchAreasHubLoader
+	end
+
+	if payload and #payload > 0 then
+		pcall(queueFn, payload)
+	end
+end
+
+registerAutoExecute()
+
+trackConn(player.OnTeleport:Connect(function(state)
+	if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress then
+		registerAutoExecute()
+	end
+end))
+
+-- ==========================================
 -- REFERENSI REMOTE & PATH AMAN
 -- ==========================================
 local function getBenchRemote()
@@ -84,8 +135,133 @@ local function getAreasFolder()
 	return mapFolder and mapFolder:FindFirstChild("Areas")
 end
 
-local function getCooldownZone()
-	return workspace:FindFirstChild("CooldownZone") or workspace:FindFirstChild("CooldownZone", true)
+local cachedCooldownZone = nil
+local lastKnownCooldownPos = nil
+local lastCooldownLookup = 0
+
+local function resolvePartOrModelPosition(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.Position
+	elseif inst:IsA("Model") then
+		local root = inst.PrimaryPart or inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart", true)
+		if root then return root.Position end
+		local ok, cf = pcall(function() return inst:GetPivot() end)
+		if ok and cf then return cf.Position end
+	elseif inst:IsA("Folder") then
+		local sumPos = Vector3.zero
+		local count = 0
+		for _, child in ipairs(inst:GetDescendants()) do
+			if child:IsA("BasePart") then
+				sumPos += child.Position
+				count += 1
+			end
+		end
+		if count > 0 then
+			return sumPos / count
+		end
+	end
+	return nil
+end
+
+local function findCooldownZoneInstance()
+	if cachedCooldownZone and cachedCooldownZone.Parent then
+		local pos = resolvePartOrModelPosition(cachedCooldownZone)
+		if pos then
+			lastKnownCooldownPos = pos
+			return cachedCooldownZone, pos
+		end
+	end
+
+	local direct = workspace:FindFirstChild("CooldownZone")
+	if direct then
+		local pos = resolvePartOrModelPosition(direct)
+		if pos then
+			cachedCooldownZone = direct
+			lastKnownCooldownPos = pos
+			return direct, pos
+		end
+	end
+
+	local mapFolder = workspace:FindFirstChild("Map")
+	if mapFolder then
+		local inMap = mapFolder:FindFirstChild("CooldownZone", true)
+		if inMap then
+			local pos = resolvePartOrModelPosition(inMap)
+			if pos then
+				cachedCooldownZone = inMap
+				lastKnownCooldownPos = pos
+				return inMap, pos
+			end
+		end
+	end
+
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc.Name == "CooldownZone" then
+			local pos = resolvePartOrModelPosition(desc)
+			if pos then
+				cachedCooldownZone = desc
+				lastKnownCooldownPos = pos
+				return desc, pos
+			end
+		end
+	end
+
+	return nil, lastKnownCooldownPos
+end
+
+local function getFallbackSearchTarget(areaModel, currentPos)
+	if lastKnownCooldownPos then
+		return lastKnownCooldownPos, true
+	end
+
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		local lower = string.lower(desc.Name)
+		if string.find(lower, "cooldown", 1, true) then
+			local pos = resolvePartOrModelPosition(desc)
+			if pos then
+				lastKnownCooldownPos = pos
+				return pos, true
+			end
+		end
+	end
+
+	local mapFolder = workspace:FindFirstChild("Map")
+	if mapFolder then
+		for _, child in ipairs(mapFolder:GetChildren()) do
+			if child ~= areaModel and child.Name ~= "Areas" then
+				local pos = resolvePartOrModelPosition(child)
+				if pos and (pos - currentPos).Magnitude > 15 then
+					return pos, false
+				end
+			end
+		end
+	end
+
+	return nil, false
+end
+
+local function getCooldownTarget(areaModel, currentPos)
+	local now = os.clock()
+	if (now - lastCooldownLookup) >= 0.35 then
+		lastCooldownLookup = now
+		findCooldownZoneInstance()
+	end
+
+	if cachedCooldownZone and cachedCooldownZone.Parent then
+		local pos = resolvePartOrModelPosition(cachedCooldownZone)
+		if pos then
+			lastKnownCooldownPos = pos
+			return cachedCooldownZone, pos, true
+		end
+	end
+
+	if lastKnownCooldownPos then
+		return nil, lastKnownCooldownPos, true
+	end
+
+	local fallbackPos, isExact = getFallbackSearchTarget(areaModel, currentPos)
+	return nil, fallbackPos, isExact
 end
 
 local function getCharacterParts()
@@ -143,7 +319,6 @@ mainStroke.Color = Color3.fromRGB(115, 82, 200)
 mainStroke.Thickness = 1.2
 mainStroke.Parent = mainFrame
 
--- Header Bar (Draggable)
 local header = Instance.new("Frame")
 header.Name = "Header"
 header.Size = UDim2.new(1, 0, 0, 32)
@@ -182,7 +357,6 @@ local minBtnCorner = Instance.new("UICorner")
 minBtnCorner.CornerRadius = UDim.new(0, 6)
 minBtnCorner.Parent = minimizeBtn
 
--- Baris Tombol Toggle (Bench x2 + Anti-AFK)
 local toggleBar = Instance.new("Frame")
 toggleBar.Name = "ToggleBar"
 toggleBar.Size = UDim2.new(1, -16, 0, 34)
@@ -220,7 +394,6 @@ local afkToggleCorner = Instance.new("UICorner")
 afkToggleCorner.CornerRadius = UDim.new(0, 7)
 afkToggleCorner.Parent = afkToggleBtn
 
--- Status Bar
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Name = "StatusLabel"
 statusLabel.Size = UDim2.new(1, -16, 0, 20)
@@ -238,7 +411,6 @@ local statusCorner = Instance.new("UICorner")
 statusCorner.CornerRadius = UDim.new(0, 5)
 statusCorner.Parent = statusLabel
 
--- Daftar Areas (Scrollable)
 local areaScroll = Instance.new("ScrollingFrame")
 areaScroll.Name = "AreaScroll"
 areaScroll.Size = UDim2.new(1, -16, 1, -122)
@@ -267,7 +439,6 @@ listLayout.Padding = UDim.new(0, 5)
 listLayout.SortOrder = Enum.SortOrder.LayoutOrder
 listLayout.Parent = areaScroll
 
--- Handle Resize di pojok kanan bawah
 local resizeHandle = Instance.new("TextButton")
 resizeHandle.Name = "ResizeHandle"
 resizeHandle.Size = UDim2.fromOffset(20, 20)
@@ -299,7 +470,7 @@ miniIcon.Active = true
 miniIcon.Parent = screenGui
 
 local miniCorner = Instance.new("UICorner")
-miniCorner.CornerRadius = UDim.new(0, 8) -- Bentuk kotak dengan sudut sedikit membulat
+miniCorner.CornerRadius = UDim.new(0, 8)
 miniCorner.Parent = miniIcon
 
 local miniStroke = Instance.new("UIStroke")
@@ -427,7 +598,7 @@ trackConn(miniIcon.MouseButton1Click:Connect(function()
 end))
 
 -- ==========================================
--- FITUR 1: ANTI-AFK (DEFAULT AUTO ON)
+-- FITUR 1: ANTI-AFK & PENCEGAHAN DISCONNECT
 -- ==========================================
 local function triggerAntiAfkPulse()
 	pcall(function()
@@ -448,21 +619,54 @@ local function disableBuiltInIdledConnections()
 	end
 end
 
+local function suppressDisconnectPrompt(guiObj)
+	if not preventDisconnectEnabled or not guiObj then return end
+	local lower = string.lower(guiObj.Name)
+	if string.find(lower, "disconnect", 1, true)
+		or string.find(lower, "reconnect", 1, true)
+		or string.find(lower, "errorprompt", 1, true)
+	then
+		pcall(function()
+			if guiObj:IsA("GuiObject") then
+				guiObj.Visible = false
+			end
+		end)
+	end
+end
+
 if antiAfkEnabled then
 	disableBuiltInIdledConnections()
 end
 
+trackConn(GuiService.ErrorMessageChanged:Connect(function()
+	if not preventDisconnectEnabled then return end
+	registerAutoExecute()
+	if antiAfkEnabled then
+		disableBuiltInIdledConnections()
+		triggerAntiAfkPulse()
+	end
+	setStatus("Menahan sesi & menyiapkan auto-execute...")
+end))
+
+trackConn(GuiService.DescendantAdded:Connect(function(desc)
+	suppressDisconnectPrompt(desc)
+end))
+
 trackConn(player.Idled:Connect(function()
-	if not antiAfkEnabled then return end
+	if not antiAfkEnabled and not preventDisconnectEnabled then return end
+	disableBuiltInIdledConnections()
 	triggerAntiAfkPulse()
+	registerAutoExecute()
 	setStatus("Anti-AFK aktif (mencegah kick idle)")
 end))
 
--- Backup heartbeat berkala tiap 90 detik agar tetap terjaga di PC & Mobile Delta
 task.spawn(function()
 	while not destroyed do
-		task.wait(90)
+		task.wait(45)
 		if destroyed then break end
+		if preventDisconnectEnabled then
+			registerAutoExecute()
+		end
 		if antiAfkEnabled then
 			disableBuiltInIdledConnections()
 			triggerAntiAfkPulse()
@@ -472,9 +676,11 @@ end)
 
 trackConn(afkToggleBtn.MouseButton1Click:Connect(function()
 	antiAfkEnabled = not antiAfkEnabled
+	preventDisconnectEnabled = antiAfkEnabled
 	if antiAfkEnabled then
 		disableBuiltInIdledConnections()
 		triggerAntiAfkPulse()
+		registerAutoExecute()
 		setStatus("Anti-AFK dinyalakan")
 	else
 		setStatus("Anti-AFK dimatikan")
@@ -489,13 +695,11 @@ local activeRunArea = nil
 local runButtonsMap = {}
 local savedWalkSpeed = nil
 
--- Ambil posisi model Guard secara dinamis (apapun nama model di dalam Model Guard)
 local function getGuardPositionFromArea(areaModel)
 	if not areaModel then return nil end
 	local guardContainer = areaModel:FindFirstChild("Guard")
 	if not guardContainer then return nil end
 
-	-- Cari model anak di dalam Guard (misal: EnchantedLion, dll.)
 	for _, child in ipairs(guardContainer:GetChildren()) do
 		if child:IsA("Model") then
 			local hrp = child:FindFirstChild("HumanoidRootPart")
@@ -520,7 +724,6 @@ local function getGuardPositionFromArea(areaModel)
 	return nil
 end
 
--- Kumpulkan semua posisi Guard aktif dari seluruh folder Workspace/Map/Areas
 local function getAllGuardPositions(priorityAreaName)
 	local guards = {}
 	local areasFolder = getAreasFolder()
@@ -546,8 +749,8 @@ end
 local function getAreaSafeTeleportCFrame(areaModel)
 	local targetPos = nil
 
-	local bounds = areaModel:FindFirstChild("Bounds")
 	local nests = areaModel:FindFirstChild("Nests")
+	local bounds = areaModel:FindFirstChild("Bounds")
 
 	if nests and nests:IsA("Model") then
 		local ok, cf = pcall(function() return nests:GetPivot() end)
@@ -569,7 +772,6 @@ local function getAreaSafeTeleportCFrame(areaModel)
 
 	if not targetPos then return nil end
 
-	-- Jika titik TP terlalu dekat dengan Guard area tersebut, geser ke jarak aman
 	local guardPos = getGuardPositionFromArea(areaModel)
 	if guardPos then
 		local diffXZ = Vector3.new(targetPos.X - guardPos.X, 0, targetPos.Z - guardPos.Z)
@@ -611,7 +813,9 @@ local function stopAutoRun(reasonText)
 	savedWalkSpeed = nil
 
 	if hrp then
-		hrp.AssemblyLinearVelocity = Vector3.zero
+		pcall(function()
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end)
 	end
 
 	updateRunButtonVisuals()
@@ -635,16 +839,19 @@ local function teleportToArea(areaName)
 		return
 	end
 
-	local _, hrp = getCharacterParts()
-	if not hrp then
+	local char, hrp = getCharacterParts()
+	if not char or not hrp then
 		setStatus("Karakter belum siap")
 		return
 	end
 
 	local targetCFrame = getAreaSafeTeleportCFrame(areaModel)
 	if targetCFrame then
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.CFrame = targetCFrame
+		pcall(function()
+			hrp.Anchored = false
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			char:PivotTo(targetCFrame)
+		end)
 		setStatus("Teleport ke " .. areaName)
 	else
 		setStatus("Gagal membaca posisi " .. areaName)
@@ -657,12 +864,6 @@ local function toggleAutoRunForArea(areaName)
 		return
 	end
 
-	local cooldownZone = getCooldownZone()
-	if not cooldownZone then
-		setStatus("Part CooldownZone tidak ditemukan di Workspace")
-		return
-	end
-
 	local _, _, hum = getCharacterParts()
 	if hum and not savedWalkSpeed then
 		savedWalkSpeed = hum.WalkSpeed
@@ -670,10 +871,9 @@ local function toggleAutoRunForArea(areaName)
 
 	activeRunArea = areaName
 	updateRunButtonVisuals()
-	setStatus("Auto Run (" .. areaName .. ") -> CooldownZone")
+	setStatus("Paksa Run (" .. areaName .. ") -> CooldownZone")
 end
 
--- Raycast ke tanah agar ketinggian Y tetap rapi saat lari cepat
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
@@ -686,15 +886,14 @@ local function getGroundedY(posXZ, currentY, char, guardModels)
 	end
 	rayParams.FilterDescendantsInstances = excludeList
 
-	local origin = Vector3.new(posXZ.X, currentY + 14, posXZ.Z)
-	local result = workspace:Raycast(origin, Vector3.new(0, -45, 0), rayParams)
+	local origin = Vector3.new(posXZ.X, currentY + 18, posXZ.Z)
+	local result = workspace:Raycast(origin, Vector3.new(0, -60, 0), rayParams)
 	if result then
 		return result.Position.Y + 3.2
 	end
 	return currentY
 end
 
--- Loop Auto Run + Penghindaran Setiap Guard
 trackConn(RunService.Heartbeat:Connect(function(dt)
 	if not activeRunArea then return end
 
@@ -704,36 +903,43 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
 		return
 	end
 
-	local cooldownZone = getCooldownZone()
-	if not cooldownZone then
-		stopAutoRun("CooldownZone tidak ditemukan")
-		return
+	local areasFolder = getAreasFolder()
+	local areaModel = areasFolder and areasFolder:FindFirstChild(activeRunArea)
+	local myPos = hrp.Position
+
+	local cooldownZone, targetPos, isExactCooldown = getCooldownTarget(areaModel, myPos)
+	if not targetPos then
+		local forward = hrp.CFrame.LookVector
+		local flatForward = Vector3.new(forward.X, 0, forward.Z)
+		if flatForward.Magnitude < 0.05 then
+			flatForward = Vector3.new(0, 0, -1)
+		else
+			flatForward = flatForward.Unit
+		end
+		targetPos = myPos + (flatForward * 120)
+		isExactCooldown = false
 	end
 
-	local targetPos = cooldownZone:IsA("BasePart")
-		and cooldownZone.Position
-		or cooldownZone:GetPivot().Position
-
-	local myPos = hrp.Position
 	local toTargetXZ = Vector3.new(targetPos.X - myPos.X, 0, targetPos.Z - myPos.Z)
 	local distToTarget = toTargetXZ.Magnitude
 
-	-- Cek apakah sudah menyentuh / masuk CooldownZone
 	local arriveThreshold = ARRIVE_DISTANCE
-	if cooldownZone:IsA("BasePart") then
+	if cooldownZone and cooldownZone:IsA("BasePart") then
 		arriveThreshold = math.max(ARRIVE_DISTANCE, math.min(cooldownZone.Size.X, cooldownZone.Size.Z) * 0.45)
 	end
 
-	if distToTarget <= arriveThreshold then
-		hrp.CFrame = CFrame.new(targetPos.X, math.max(myPos.Y, targetPos.Y + 3.5), targetPos.Z)
+	if isExactCooldown and distToTarget <= arriveThreshold then
+		pcall(function()
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			char:PivotTo(CFrame.new(targetPos.X, math.max(myPos.Y, targetPos.Y + 3.5), targetPos.Z))
+		end)
 		stopAutoRun("Sampai di CooldownZone!")
 		return
 	end
 
-	local desiredDir = toTargetXZ.Unit
+	local desiredDir = distToTarget > 0.01 and toTargetXZ.Unit or Vector3.new(0, 0, -1)
 	local guards = getAllGuardPositions(activeRunArea)
 
-	-- Hitung vektor menghindar dari semua Guard agar tidak pernah tersentuh
 	local avoidVec = Vector3.zero
 	local closestGuardDist = math.huge
 
@@ -748,8 +954,6 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
 		local safeRadius = g.isPriority and (SAFE_GUARD_DISTANCE + 4) or SAFE_GUARD_DISTANCE
 		if gDist < safeRadius + 10 then
 			local awayDir = (gDist > 0.05) and awayXZ.Unit or Vector3.new(1, 0, 0)
-
-			-- Pilih arah belok samping (kiri/kanan) yang tetap searah menuju CooldownZone
 			local leftPerp = Vector3.new(-awayDir.Z, 0, awayDir.X)
 			local rightPerp = Vector3.new(awayDir.Z, 0, -awayDir.X)
 			local sidestep = (leftPerp:Dot(desiredDir) >= rightPerp:Dot(desiredDir)) and leftPerp or rightPerp
@@ -761,7 +965,6 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
 
 	local moveDir = desiredDir
 	if avoidVec.Magnitude > 0.01 then
-		-- Semakin dekat dengan Guard, semakin kuat prioritas menghindar
 		local targetWeight = (closestGuardDist < SAFE_GUARD_DISTANCE) and 0.45 or 1.0
 		local combined = (desiredDir * targetWeight) + avoidVec
 		if combined.Magnitude > 0.01 then
@@ -769,7 +972,6 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
 		end
 	end
 
-	-- Jalankan karakter dengan sangat cepat + jaga jarak aman keras dari Guard
 	local stepDist = math.min(RUN_SPEED * math.clamp(dt, 0.001, 0.05), math.max(distToTarget, 1))
 	local nextXZ = Vector3.new(myPos.X + moveDir.X * stepDist, 0, myPos.Z + moveDir.Z * stepDist)
 
@@ -789,14 +991,25 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
 
 	local nextY = getGroundedY(nextXZ, myPos.Y, char, guards)
 	local nextPos = Vector3.new(nextXZ.X, nextY, nextXZ.Z)
+	local lookCFrame = CFrame.lookAt(nextPos, nextPos + moveDir)
 
-	hum.WalkSpeed = math.max(hum.WalkSpeed, 60)
-	hum:Move(moveDir, false)
-	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.CFrame = CFrame.lookAt(nextPos, nextPos + moveDir)
+	pcall(function()
+		if hum.Sit then hum.Sit = false end
+		if hum.PlatformStand then hum.PlatformStand = false end
+		if hrp.Anchored then hrp.Anchored = false end
+		hum.WalkSpeed = math.max(hum.WalkSpeed, RUN_SPEED)
+		hum:MoveTo(targetPos)
+		hrp.AssemblyLinearVelocity = moveDir * RUN_SPEED
+		char:PivotTo(lookCFrame)
+	end)
+
+	if isExactCooldown then
+		setStatus(string.format("Run -> CooldownZone (%.0f studs)", distToTarget))
+	else
+		setStatus("Mencari CooldownZone (jarak jauh)...")
+	end
 end))
 
--- Bangun baris 1..15 untuk setiap Model di Workspace/Map/Areas
 for index, areaName in ipairs(AREA_ORDER) do
 	local row = Instance.new("Frame")
 	row.Name = "Row_" .. areaName
@@ -1145,7 +1358,6 @@ trackConn(RunService.Heartbeat:Connect(function()
 	end
 end))
 
--- Fungsi Cleanup saat script di-execute ulang
 env.__BenchAreasHubCleanup = function()
 	destroyed = true
 	stopAutoRun()
