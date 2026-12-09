@@ -1,11 +1,12 @@
 --!strict
--- Taruh LocalScript ini di: StarterPlayer > StarterPlayerScripts
+-- Taruh LocalScript ini di: StarterPlayer > StarterPlayerScripts (atau execute langsung)
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualUser = game:GetService("VirtualUser")
 
 local player = Players.LocalPlayer
@@ -793,7 +794,7 @@ afkToggleBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- TAB 3: SERVER HOP
+-- TAB 3: SERVER HOP (FIX EXECUTOR HTTP + PROXY + PAGINATION)
 -- ==========================================
 createTabButton("ServerHop", "Server Hop", 3)
 local serverPage = createTabPage("ServerHop")
@@ -876,32 +877,125 @@ type ServerEntry = {
 	ping: number,
 }
 
-local function fetchServersFewestFirst(): { ServerEntry }
-	local results: { ServerEntry } = {}
-	local url = string.format(
-		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
-		game.PlaceId
-	)
+local function httpGetSafe(url: string): (boolean, string)
+	local env = (type(getgenv) == "function") and getgenv() or nil
+	local reqFunc = (env and env.request)
+		or (rawget(_G, "request"))
+		or (rawget(_G, "http_request"))
 
-	local ok, raw = pcall(function()
+	if type(reqFunc) == "function" then
+		local ok, res = pcall(function()
+			return reqFunc({
+				Url = url,
+				Method = "GET",
+				Headers = {
+					["User-Agent"] = "Mozilla/5.0",
+				},
+			})
+		end)
+		if ok and type(res) == "table" then
+			local statusCode = tonumber(res.StatusCode or res.Status) or 200
+			local body = res.Body or res.body
+			if statusCode >= 200 and statusCode < 300 and type(body) == "string" then
+				return true, body
+			end
+		end
+	end
+
+	local okHttp, rawHttp = pcall(function()
 		return HttpService:GetAsync(url)
 	end)
+	if okHttp and type(rawHttp) == "string" then
+		return true, rawHttp
+	end
 
-	if ok and type(raw) == "string" then
-		local decodeOk, decoded = pcall(function()
-			return HttpService:JSONDecode(raw)
-		end)
-		if decodeOk and type(decoded) == "table" and type(decoded.data) == "table" then
-			for _, item in ipairs(decoded.data) do
-				if type(item.id) == "string" and item.id ~= game.JobId then
-					table.insert(results, {
-						id = item.id,
-						playing = tonumber(item.playing) or 0,
-						maxPlayers = tonumber(item.maxPlayers) or 0,
-						ping = tonumber(item.ping) or math.round(player:GetNetworkPing() * 1000),
-					})
-				end
+	return false, tostring(rawHttp)
+end
+
+local function parseServerPayload(decoded: any, results: { ServerEntry }, seenIds: { [string]: boolean }): string?
+	if type(decoded) ~= "table" or type(decoded.data) ~= "table" then
+		return nil
+	end
+
+	for _, item in ipairs(decoded.data) do
+		if type(item) == "table" and type(item.id) == "string" and item.id ~= "" and item.id ~= game.JobId then
+			if not seenIds[item.id] then
+				seenIds[item.id] = true
+				table.insert(results, {
+					id = item.id,
+					playing = tonumber(item.playing) or 0,
+					maxPlayers = tonumber(item.maxPlayers) or Players.MaxPlayers,
+					ping = tonumber(item.ping) or math.max(1, math.round(player:GetNetworkPing() * 1000)),
+				})
 			end
+		end
+	end
+
+	if type(decoded.nextPageCursor) == "string" and decoded.nextPageCursor ~= "" then
+		return decoded.nextPageCursor
+	end
+
+	return nil
+end
+
+local function fetchServersFewestFirst(): ({ ServerEntry }, string)
+	local results: { ServerEntry } = {}
+	local seenIds: { [string]: boolean } = {}
+
+	local rf = ReplicatedStorage:FindFirstChild("FetchPublicServersRF")
+	if rf and rf:IsA("RemoteFunction") then
+		local okRf, dataRf = pcall(function()
+			return rf:InvokeServer(game.PlaceId)
+		end)
+		if okRf and type(dataRf) == "table" then
+			local listSource = (type(dataRf.data) == "table") and dataRf.data or dataRf
+			parseServerPayload({ data = listSource }, results, seenIds)
+			if #results > 0 then
+				table.sort(results, function(a, b)
+					if a.playing == b.playing then
+						return a.ping < b.ping
+					end
+					return a.playing < b.playing
+				end)
+				return results, string.format("Ditemukan %d server", #results)
+			end
+		end
+	end
+
+	local endpoints = {
+		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+		"https://games.roproxy.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+	}
+
+	for _, templateUrl in ipairs(endpoints) do
+		local cursor: string? = nil
+		local pages = 0
+
+		while pages < 2 do
+			pages += 1
+			local url = string.format(templateUrl, game.PlaceId)
+				.. (cursor and ("&cursor=" .. tostring(cursor)) or "")
+
+			local ok, raw = httpGetSafe(url)
+			if not ok then
+				break
+			end
+
+			local decOk, decoded = pcall(function()
+				return HttpService:JSONDecode(raw)
+			end)
+			if not decOk or type(decoded) ~= "table" then
+				break
+			end
+
+			cursor = parseServerPayload(decoded, results, seenIds)
+			if not cursor then
+				break
+			end
+		end
+
+		if #results > 0 then
+			break
 		end
 	end
 
@@ -912,7 +1006,11 @@ local function fetchServersFewestFirst(): { ServerEntry }
 		return a.playing < b.playing
 	end)
 
-	return results
+	if #results > 0 then
+		return results, string.format("Ditemukan %d server", #results)
+	end
+
+	return results, "Gagal ambil list server (cek koneksi / rate limit)"
 end
 
 local function rebuildServerList()
@@ -922,10 +1020,12 @@ local function rebuildServerList()
 		end
 	end
 
-	local servers = fetchServersFewestFirst()
+	local servers, fetchInfo = fetchServersFewestFirst()
+	statusLabel.Text = "Status: " .. fetchInfo
+
 	if #servers == 0 then
 		local emptyRow = Instance.new("Frame")
-		emptyRow.Size = UDim2.new(1, 0, 0, 56)
+		emptyRow.Size = UDim2.new(1, 0, 0, 64)
 		emptyRow.BackgroundColor3 = THEME.SurfaceAlt
 		emptyRow.Parent = serverScroll
 		addCorner(emptyRow, 8)
@@ -934,7 +1034,7 @@ local function rebuildServerList()
 		msg.Size = UDim2.new(1, -16, 1, 0)
 		msg.Position = UDim2.fromOffset(8, 0)
 		msg.BackgroundTransparency = 1
-		msg.Text = "Tidak ada data server eksternal (pastikan HTTP Requests aktif / gunakan proxy server jika diblokir di client)."
+		msg.Text = "Tidak ada server publik lain ditemukan atau request dibatasi/rate-limit. Coba klik Refresh Servers beberapa saat lagi."
 		msg.TextColor3 = THEME.Subtext
 		msg.Font = Enum.Font.Gotham
 		msg.TextSize = 11
@@ -1001,13 +1101,13 @@ local function rebuildServerList()
 		end)
 	end
 
+	serverScroll.CanvasPosition = Vector2.zero
 	applyZIndexRecursively(mainFrame, 100000)
 end
 
 refreshServerBtn.MouseButton1Click:Connect(function()
 	statusLabel.Text = "Status: Memuat daftar server..."
-	rebuildServerList()
-	statusLabel.Text = "Status: Daftar server diperbarui"
+	task.defer(rebuildServerList)
 end)
 
 resetMarkerBtn.MouseButton1Click:Connect(function()
@@ -1024,5 +1124,5 @@ tabButtons["Zones"].BackgroundColor3 = THEME.Accent
 tabButtons["Zones"].TextColor3 = THEME.Text
 
 rebuildZoneList()
-rebuildServerList()
+task.defer(rebuildServerList)
 bringToFront()
