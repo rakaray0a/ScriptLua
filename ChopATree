@@ -1,0 +1,1028 @@
+--!strict
+-- Taruh LocalScript ini di: StarterPlayer > StarterPlayerScripts
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ==========================================
+-- GUARD ANTI-TIMPA JIKA DI-EXECUTE ULANG
+-- ==========================================
+local SINGLETON_ATTR = "ModernZoneHubActive_v1"
+local existingGui = playerGui:FindFirstChild("ModernZoneHubGui")
+if existingGui and existingGui:GetAttribute(SINGLETON_ATTR) == true then
+	local existingMain = existingGui:FindFirstChild("MainFrame")
+	local existingMini = existingGui:FindFirstChild("MiniIcon")
+	if existingMain and existingMain:IsA("GuiObject") then
+		existingMain.Visible = true
+	end
+	if existingMini and existingMini:IsA("GuiObject") then
+		existingMini.Visible = false
+	end
+	return
+end
+
+-- ==========================================
+-- LOCKED KONFIGURASI ZONE (URUTAN DEFAULT) & HOME
+-- ==========================================
+type ZoneItem = {
+	index: number,
+	rawKey: string,
+	customName: string,
+}
+
+local DEFAULT_ZONE_ORDER: { ZoneItem } = table.freeze({
+	{ index = 1, rawKey = "Zone1", customName = "Apple Orchard" },
+	{ index = 2, rawKey = "Zone2", customName = "Banana Beach" },
+	{ index = 3, rawKey = "Zone3", customName = "Strawberry Garden" },
+	{ index = 4, rawKey = "Zone4", customName = "Grape Vineyard" },
+	{ index = 5, rawKey = "Zone5", customName = "Bramble Woods" },
+	{ index = 6, rawKey = "Zone6", customName = "Zen Garden" },
+	{ index = 7, rawKey = "Zone7", customName = "Mango Jungle" },
+	{ index = 8, rawKey = "Zone8", customName = "Pepper Canyon" },
+	{ index = 9, rawKey = "Zone9", customName = "Pineapple Island" },
+	{ index = 10, rawKey = "Zone10", customName = "Watermelon Farm" },
+	{ index = 11, rawKey = "Zone11", customName = "Dragon Volcano" },
+	{ index = 12, rawKey = "Zone12", customName = "Golden Temple" },
+	{ index = 13, rawKey = "Zone13", customName = "Sky Kingdom" },
+	{ index = 14, rawKey = "Zone14", customName = "Starfall Orchard" },
+	{ index = 15, rawKey = "Zone15", customName = "Celestial Palace" },
+	{ index = 16, rawKey = "Zone16", customName = "Crystal Roots" },
+	{ index = 17, rawKey = "Zone17", customName = "Spirit Forest" },
+	{ index = 18, rawKey = "Zone18", customName = "Thunder Peaks" },
+	{ index = 19, rawKey = "Zone19", customName = "Abyssal Reef" },
+	{ index = 20, rawKey = "Zone20", customName = "Ember Wastes" },
+	{ index = 21, rawKey = "Zone21", customName = "Frozen Throne" },
+	{ index = 22, rawKey = "Zone22", customName = "Cosmic Gate" },
+})
+
+local LOCKED_HOME_PATH_SEGMENTS = table.freeze({ "Plots", "Plot2", "Plate" })
+
+-- ==========================================
+-- HELPER TELEPORT & PATH (LOCKED)
+-- ==========================================
+local function getCharacterRoot(): BasePart?
+	local char = player.Character or player.CharacterAdded:Wait()
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then
+		return hrp
+	end
+	return char:FindFirstChildWhichIsA("BasePart")
+end
+
+local function findTargetCFrame(instance: Instance?): CFrame?
+	if not instance then
+		return nil
+	end
+	if instance:IsA("BasePart") then
+		return instance.CFrame + Vector3.new(0, (instance.Size.Y * 0.5) + 3.5, 0)
+	elseif instance:IsA("Model") then
+		return instance:GetPivot() + Vector3.new(0, 3.5, 0)
+	elseif instance:IsA("Folder") then
+		local spawnPart = instance:FindFirstChildWhichIsA("BasePart", true)
+		if spawnPart then
+			return spawnPart.CFrame + Vector3.new(0, (spawnPart.Size.Y * 0.5) + 3.5, 0)
+		end
+	end
+	return nil
+end
+
+local function teleportToInstance(target: Instance?, labelText: string, statusLabel: TextLabel?)
+	local hrp = getCharacterRoot()
+	if not hrp then
+		if statusLabel then
+			statusLabel.Text = "Status: Character belum siap"
+		end
+		return
+	end
+
+	local cf = findTargetCFrame(target)
+	if not cf then
+		if statusLabel then
+			statusLabel.Text = "Status: Target '" .. labelText .. "' tidak ditemukan"
+		end
+		return
+	end
+
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	hrp.CFrame = cf
+
+	if statusLabel then
+		statusLabel.Text = "Status: Teleport ke " .. labelText
+	end
+end
+
+local function getHomeTarget(): Instance?
+	local current: Instance = workspace
+	for _, seg in ipairs(LOCKED_HOME_PATH_SEGMENTS) do
+		local nextInst = current:FindFirstChild(seg)
+		if not nextInst then
+			return nil
+		end
+		current = nextInst
+	end
+	return current
+end
+
+local function getTreeZonesFolder(): Instance?
+	local lobby = workspace:FindFirstChild("Lobby")
+	if lobby then
+		local tzInLobby = lobby:FindFirstChild("TreeZones")
+		if tzInLobby then
+			return tzInLobby
+		end
+	end
+	return workspace:FindFirstChild("TreeZones")
+end
+
+-- ==========================================
+-- FITUR ANTI-AFK (DEFAULT ON, LOCKED)
+-- ==========================================
+local antiAfkEnabled = true
+
+player.Idled:Connect(function()
+	if not antiAfkEnabled then
+		return
+	end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.zero)
+	end)
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(45)
+		if antiAfkEnabled then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.zero)
+			end)
+		end
+	end
+end)
+
+-- ==========================================
+-- RIWAYAT SERVER YANG PERNAH DIMASUKI
+-- ==========================================
+local visitedServers: { [string]: boolean } = {}
+if game.JobId ~= "" then
+	visitedServers[game.JobId] = true
+end
+
+local function resetVisitedServers()
+	table.clear(visitedServers)
+	if game.JobId ~= "" then
+		visitedServers[game.JobId] = true
+	end
+end
+
+-- ==========================================
+-- PEMBUATAN UI MODERN (PALING DEPAN / TOPMOST)
+-- ==========================================
+if existingGui then
+	existingGui:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ModernZoneHubGui"
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 2147483647
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui:SetAttribute(SINGLETON_ATTR, true)
+screenGui.Parent = playerGui
+
+local THEME = table.freeze({
+	Bg = Color3.fromRGB(16, 18, 24),
+	Surface = Color3.fromRGB(24, 27, 36),
+	SurfaceAlt = Color3.fromRGB(32, 36, 48),
+	Stroke = Color3.fromRGB(52, 58, 76),
+	Accent = Color3.fromRGB(99, 102, 241),
+	Success = Color3.fromRGB(34, 197, 94),
+	Danger = Color3.fromRGB(239, 68, 68),
+	Warning = Color3.fromRGB(245, 158, 11),
+	Text = Color3.fromRGB(241, 245, 249),
+	Subtext = Color3.fromRGB(148, 163, 184),
+})
+
+local function applyZIndexRecursively(root: Instance, baseZ: number)
+	if root:IsA("GuiObject") then
+		root.ZIndex = math.max(root.ZIndex, baseZ)
+	end
+	for _, desc in ipairs(root:GetDescendants()) do
+		if desc:IsA("GuiObject") then
+			desc.ZIndex = math.max(desc.ZIndex, baseZ + 1)
+		end
+	end
+end
+
+local function addCorner(inst: GuiObject, radius: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = inst
+end
+
+local function addStroke(inst: GuiObject, color: Color3, thickness: number?)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness or 1
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = inst
+end
+
+-- Icon kotak kecil saat diminimize (bisa digeser & selalu paling depan)
+local miniIcon = Instance.new("TextButton")
+miniIcon.Name = "MiniIcon"
+miniIcon.Size = UDim2.fromOffset(52, 52)
+miniIcon.Position = UDim2.new(0, 24, 0.5, -26)
+miniIcon.BackgroundColor3 = THEME.Bg
+miniIcon.Text = "ZH"
+miniIcon.TextColor3 = THEME.Text
+miniIcon.Font = Enum.Font.GothamBold
+miniIcon.TextSize = 15
+miniIcon.Visible = false
+miniIcon.Active = true
+miniIcon.ZIndex = 999999
+miniIcon.Parent = screenGui
+addCorner(miniIcon, 12)
+addStroke(miniIcon, THEME.Accent, 1.5)
+
+-- Window utama (bisa digeser, di-resize & selalu paling depan)
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.fromOffset(630, 440)
+mainFrame.Position = UDim2.new(0.5, -315, 0.5, -220)
+mainFrame.BackgroundColor3 = THEME.Bg
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.ZIndex = 100000
+mainFrame.Parent = screenGui
+addCorner(mainFrame, 14)
+addStroke(mainFrame, THEME.Stroke, 1)
+
+local MIN_W, MIN_H = 460, 310
+local MAX_W, MAX_H = 1050, 760
+
+-- TopBar
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, 0, 0, 44)
+topBar.BackgroundColor3 = THEME.Surface
+topBar.BorderSizePixel = 0
+topBar.Parent = mainFrame
+addCorner(topBar, 14)
+
+local topBarFix = Instance.new("Frame")
+topBarFix.Size = UDim2.new(1, 0, 0, 14)
+topBarFix.Position = UDim2.new(0, 0, 1, -14)
+topBarFix.BackgroundColor3 = THEME.Surface
+topBarFix.BorderSizePixel = 0
+topBarFix.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -160, 1, 0)
+titleLabel.Position = UDim2.fromOffset(14, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "ZONE & SERVER HUB [LOCKED]"
+titleLabel.TextColor3 = THEME.Text
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 14
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = topBar
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(0, 230, 1, 0)
+statusLabel.Position = UDim2.new(1, -305, 0, 0)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Status: Siap"
+statusLabel.TextColor3 = THEME.Subtext
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 11
+statusLabel.TextXAlignment = Enum.TextXAlignment.Right
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statusLabel.Parent = topBar
+
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Name = "MinimizeBtn"
+minimizeBtn.Size = UDim2.fromOffset(28, 28)
+minimizeBtn.Position = UDim2.new(1, -66, 0.5, -14)
+minimizeBtn.BackgroundColor3 = THEME.SurfaceAlt
+minimizeBtn.Text = "—"
+minimizeBtn.TextColor3 = THEME.Text
+minimizeBtn.Font = Enum.Font.GothamBold
+minimizeBtn.TextSize = 13
+minimizeBtn.Parent = topBar
+addCorner(minimizeBtn, 7)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Name = "CloseBtn"
+closeBtn.Size = UDim2.fromOffset(28, 28)
+closeBtn.Position = UDim2.new(1, -34, 0.5, -14)
+closeBtn.BackgroundColor3 = Color3.fromRGB(60, 24, 30)
+closeBtn.Text = "×"
+closeBtn.TextColor3 = THEME.Danger
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 15
+closeBtn.Parent = topBar
+addCorner(closeBtn, 7)
+
+-- Sidebar Tab
+local sidebar = Instance.new("Frame")
+sidebar.Name = "Sidebar"
+sidebar.Size = UDim2.new(0, 148, 1, -44)
+sidebar.Position = UDim2.fromOffset(0, 44)
+sidebar.BackgroundColor3 = THEME.Surface
+sidebar.BorderSizePixel = 0
+sidebar.Parent = mainFrame
+addCorner(sidebar, 14)
+
+local sideList = Instance.new("UIListLayout")
+sideList.SortOrder = Enum.SortOrder.LayoutOrder
+sideList.Padding = UDim.new(0, 6)
+sideList.Parent = sidebar
+
+local sidePad = Instance.new("UIPadding")
+sidePad.PaddingTop = UDim.new(0, 10)
+sidePad.PaddingLeft = UDim.new(0, 8)
+sidePad.PaddingRight = UDim.new(0, 8)
+sidePad.Parent = sidebar
+
+-- Content Area
+local contentArea = Instance.new("Frame")
+contentArea.Name = "ContentArea"
+contentArea.Size = UDim2.new(1, -156, 1, -52)
+contentArea.Position = UDim2.fromOffset(152, 48)
+contentArea.BackgroundTransparency = 1
+contentArea.Parent = mainFrame
+
+-- Resize Handle
+local resizeHandle = Instance.new("TextButton")
+resizeHandle.Name = "ResizeHandle"
+resizeHandle.Size = UDim2.fromOffset(18, 18)
+resizeHandle.Position = UDim2.new(1, -18, 1, -18)
+resizeHandle.BackgroundColor3 = THEME.SurfaceAlt
+resizeHandle.Text = "◢"
+resizeHandle.TextColor3 = THEME.Subtext
+resizeHandle.Font = Enum.Font.GothamBold
+resizeHandle.TextSize = 11
+resizeHandle.Parent = mainFrame
+addCorner(resizeHandle, 5)
+
+-- ==========================================
+-- FUNGSI DRAG, RESIZE & TOPMOST FOCUS
+-- ==========================================
+local function bringToFront()
+	screenGui.DisplayOrder = 2147483647
+	applyZIndexRecursively(mainFrame, 100000)
+	miniIcon.ZIndex = 999999
+end
+
+local function makeDraggable(dragHandle: GuiObject, target: GuiObject, onClickCallback: (() -> ())?)
+	local dragging = false
+	local moved = false
+	local dragStart = Vector2.zero
+	local startPos = UDim2.new()
+
+	dragHandle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			bringToFront()
+			dragging = true
+			moved = false
+			dragStart = Vector2.new(input.Position.X, input.Position.Y)
+			startPos = target.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+			if delta.Magnitude > 4 then
+				moved = true
+			end
+			target.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if dragging and not moved and onClickCallback then
+				onClickCallback()
+			end
+			dragging = false
+		end
+	end)
+end
+
+makeDraggable(topBar, mainFrame)
+makeDraggable(miniIcon, miniIcon, function()
+	miniIcon.Visible = false
+	mainFrame.Visible = true
+	bringToFront()
+end)
+
+local resizing = false
+local resizeStart = Vector2.zero
+local startSize = Vector2.zero
+
+resizeHandle.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		bringToFront()
+		resizing = true
+		resizeStart = Vector2.new(input.Position.X, input.Position.Y)
+		startSize = Vector2.new(mainFrame.AbsoluteSize.X, mainFrame.AbsoluteSize.Y)
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if not resizing then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local delta = Vector2.new(input.Position.X, input.Position.Y) - resizeStart
+		local newW = math.clamp(startSize.X + delta.X, MIN_W, MAX_W)
+		local newH = math.clamp(startSize.Y + delta.Y, MIN_H, MAX_H)
+		mainFrame.Size = UDim2.fromOffset(newW, newH)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		resizing = false
+	end
+end)
+
+minimizeBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = false
+	miniIcon.Visible = true
+	bringToFront()
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	screenGui:Destroy()
+end)
+
+-- ==========================================
+-- SISTEM TAB
+-- ==========================================
+local tabPages: { [string]: Frame } = {}
+local tabButtons: { [string]: TextButton } = {}
+
+local function createTabPage(name: string): Frame
+	local page = Instance.new("Frame")
+	page.Name = name .. "Page"
+	page.Size = UDim2.fromScale(1, 1)
+	page.BackgroundTransparency = 1
+	page.Visible = false
+	page.Parent = contentArea
+	tabPages[name] = page
+	return page
+end
+
+local function createTabButton(name: string, displayText: string, order: number)
+	local btn = Instance.new("TextButton")
+	btn.Name = name .. "TabBtn"
+	btn.Size = UDim2.new(1, 0, 0, 36)
+	btn.LayoutOrder = order
+	btn.BackgroundColor3 = THEME.SurfaceAlt
+	btn.Text = displayText
+	btn.TextColor3 = THEME.Subtext
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 12
+	btn.Parent = sidebar
+	addCorner(btn, 8)
+	tabButtons[name] = btn
+
+	btn.MouseButton1Click:Connect(function()
+		bringToFront()
+		for k, p in pairs(tabPages) do
+			p.Visible = (k == name)
+		end
+		for k, b in pairs(tabButtons) do
+			local active = (k == name)
+			b.BackgroundColor3 = active and THEME.Accent or THEME.SurfaceAlt
+			b.TextColor3 = active and THEME.Text or THEME.Subtext
+		end
+	end)
+end
+
+-- ==========================================
+-- TAB 1: ZONES (DEFAULT ZONE1 APPLE ORCHARD PERTAMA)
+-- ==========================================
+createTabButton("Zones", "Zones (1–22)", 1)
+local zonesPage = createTabPage("Zones")
+
+local zoneTopControls = Instance.new("Frame")
+zoneTopControls.Size = UDim2.new(1, 0, 0, 34)
+zoneTopControls.BackgroundTransparency = 1
+zoneTopControls.Parent = zonesPage
+
+local sortAsc = true
+local sortBtn = Instance.new("TextButton")
+sortBtn.Size = UDim2.fromOffset(148, 32)
+sortBtn.BackgroundColor3 = THEME.SurfaceAlt
+sortBtn.Text = "Sort: Zone1 → Zone22"
+sortBtn.TextColor3 = THEME.Text
+sortBtn.Font = Enum.Font.GothamSemibold
+sortBtn.TextSize = 11
+sortBtn.Parent = zoneTopControls
+addCorner(sortBtn, 8)
+addStroke(sortBtn, THEME.Stroke, 1)
+
+local refreshZoneBtn = Instance.new("TextButton")
+refreshZoneBtn.Size = UDim2.fromOffset(102, 32)
+refreshZoneBtn.Position = UDim2.fromOffset(154, 0)
+refreshZoneBtn.BackgroundColor3 = THEME.SurfaceAlt
+refreshZoneBtn.Text = "Refresh"
+refreshZoneBtn.TextColor3 = THEME.Text
+refreshZoneBtn.Font = Enum.Font.GothamSemibold
+refreshZoneBtn.TextSize = 11
+refreshZoneBtn.Parent = zoneTopControls
+addCorner(refreshZoneBtn, 8)
+addStroke(refreshZoneBtn, THEME.Stroke, 1)
+
+local homeQuickTpBtn = Instance.new("TextButton")
+homeQuickTpBtn.Size = UDim2.fromOffset(116, 32)
+homeQuickTpBtn.Position = UDim2.fromOffset(262, 0)
+homeQuickTpBtn.BackgroundColor3 = THEME.Success
+homeQuickTpBtn.Text = "TP Home Plot"
+homeQuickTpBtn.TextColor3 = THEME.Bg
+homeQuickTpBtn.Font = Enum.Font.GothamBold
+homeQuickTpBtn.TextSize = 11
+homeQuickTpBtn.Parent = zoneTopControls
+addCorner(homeQuickTpBtn, 8)
+
+homeQuickTpBtn.MouseButton1Click:Connect(function()
+	local plate = getHomeTarget()
+	teleportToInstance(plate, "Home (Plot2.Plate)", statusLabel)
+end)
+
+local zoneScroll = Instance.new("ScrollingFrame")
+zoneScroll.Size = UDim2.new(1, 0, 1, -40)
+zoneScroll.Position = UDim2.fromOffset(0, 40)
+zoneScroll.BackgroundColor3 = THEME.Surface
+zoneScroll.BorderSizePixel = 0
+zoneScroll.ScrollBarThickness = 5
+zoneScroll.CanvasSize = UDim2.fromOffset(0, 0)
+zoneScroll.Parent = zonesPage
+addCorner(zoneScroll, 10)
+addStroke(zoneScroll, THEME.Stroke, 1)
+
+local zoneListLayout = Instance.new("UIListLayout")
+zoneListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+zoneListLayout.Padding = UDim.new(0, 6)
+zoneListLayout.Parent = zoneScroll
+
+local zoneListPad = Instance.new("UIPadding")
+zoneListPad.PaddingTop = UDim.new(0, 8)
+zoneListPad.PaddingBottom = UDim.new(0, 8)
+zoneListPad.PaddingLeft = UDim.new(0, 8)
+zoneListPad.PaddingRight = UDim.new(0, 8)
+zoneListPad.Parent = zoneScroll
+
+zoneListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	zoneScroll.CanvasSize = UDim2.fromOffset(0, zoneListLayout.AbsoluteContentSize.Y + 18)
+end)
+
+local function rebuildZoneList()
+	for _, child in ipairs(zoneScroll:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+
+	local treeZones = getTreeZonesFolder()
+	local orderedItems: { ZoneItem } = {}
+	for _, item in ipairs(DEFAULT_ZONE_ORDER) do
+		table.insert(orderedItems, item)
+	end
+
+	table.sort(orderedItems, function(a, b)
+		if sortAsc then
+			return a.index < b.index
+		else
+			return a.index > b.index
+		end
+	end)
+
+	for orderIdx, item in ipairs(orderedItems) do
+		local rawKey = item.rawKey
+		local customName = item.customName
+		local zoneFolder = treeZones and treeZones:FindFirstChild(rawKey)
+
+		local subFolderCount = 0
+		if zoneFolder then
+			for _, desc in ipairs(zoneFolder:GetChildren()) do
+				if desc:IsA("Folder") then
+					subFolderCount += 1
+				end
+			end
+		end
+
+		local row = Instance.new("Frame")
+		row.Name = string.format("%02d_%s_Row", orderIdx, rawKey)
+		row.Size = UDim2.new(1, 0, 0, 44)
+		row.LayoutOrder = orderIdx
+		row.BackgroundColor3 = THEME.SurfaceAlt
+		row.Parent = zoneScroll
+		addCorner(row, 8)
+
+		local nameLbl = Instance.new("TextLabel")
+		nameLbl.Size = UDim2.new(1, -190, 0, 20)
+		nameLbl.Position = UDim2.fromOffset(10, 4)
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Text = string.format("%s (%s)", customName, rawKey)
+		nameLbl.TextColor3 = THEME.Text
+		nameLbl.Font = Enum.Font.GothamBold
+		nameLbl.TextSize = 12
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLbl.Parent = row
+
+		local metaLbl = Instance.new("TextLabel")
+		metaLbl.Size = UDim2.new(1, -190, 0, 16)
+		metaLbl.Position = UDim2.fromOffset(10, 23)
+		metaLbl.BackgroundTransparency = 1
+		if zoneFolder then
+			metaLbl.Text = string.format("Folders: %d • Ready", subFolderCount)
+			metaLbl.TextColor3 = THEME.Subtext
+		else
+			metaLbl.Text = "Folder belum ditemukan di Workspace"
+			metaLbl.TextColor3 = THEME.Warning
+		end
+		metaLbl.Font = Enum.Font.Gotham
+		metaLbl.TextSize = 10
+		metaLbl.TextXAlignment = Enum.TextXAlignment.Left
+		metaLbl.Parent = row
+
+		local renameBtn = Instance.new("TextButton")
+		renameBtn.Size = UDim2.fromOffset(68, 28)
+		renameBtn.Position = UDim2.new(1, -152, 0.5, -14)
+		renameBtn.BackgroundColor3 = THEME.Bg
+		renameBtn.Text = "Rename"
+		renameBtn.TextColor3 = THEME.Text
+		renameBtn.Font = Enum.Font.GothamSemibold
+		renameBtn.TextSize = 11
+		renameBtn.Parent = row
+		addCorner(renameBtn, 6)
+		addStroke(renameBtn, THEME.Stroke, 1)
+
+		local tpBtn = Instance.new("TextButton")
+		tpBtn.Size = UDim2.fromOffset(72, 28)
+		tpBtn.Position = UDim2.new(1, -78, 0.5, -14)
+		tpBtn.BackgroundColor3 = THEME.Accent
+		tpBtn.Text = "Teleport"
+		tpBtn.TextColor3 = THEME.Text
+		tpBtn.Font = Enum.Font.GothamBold
+		tpBtn.TextSize = 11
+		tpBtn.Parent = row
+		addCorner(tpBtn, 6)
+
+		renameBtn.MouseButton1Click:Connect(function()
+			local currentFolder = getTreeZonesFolder() and getTreeZonesFolder():FindFirstChild(rawKey)
+			if currentFolder then
+				currentFolder.Name = customName
+				metaLbl.Text = string.format("Renamed → %s (%d folders)", customName, subFolderCount)
+				metaLbl.TextColor3 = THEME.Success
+				statusLabel.Text = "Status: Rename " .. rawKey .. " → " .. customName
+			else
+				statusLabel.Text = "Status: " .. rawKey .. " tidak ditemukan"
+			end
+		end)
+
+		tpBtn.MouseButton1Click:Connect(function()
+			local currentFolder = getTreeZonesFolder()
+			local target = currentFolder and (currentFolder:FindFirstChild(customName) or currentFolder:FindFirstChild(rawKey))
+			teleportToInstance(target, customName, statusLabel)
+		end)
+	end
+
+	zoneScroll.CanvasPosition = Vector2.zero
+	applyZIndexRecursively(mainFrame, 100000)
+end
+
+sortBtn.MouseButton1Click:Connect(function()
+	sortAsc = not sortAsc
+	sortBtn.Text = sortAsc and "Sort: Zone1 → Zone22" or "Sort: Zone22 → Zone1"
+	rebuildZoneList()
+end)
+
+refreshZoneBtn.MouseButton1Click:Connect(function()
+	rebuildZoneList()
+	statusLabel.Text = "Status: Daftar Zone diperbarui"
+end)
+
+-- ==========================================
+-- TAB 2: ANTI-AFK (DEFAULT ON)
+-- ==========================================
+createTabButton("AntiAFK", "Anti-AFK", 2)
+local afkPage = createTabPage("AntiAFK")
+
+local afkCard = Instance.new("Frame")
+afkCard.Size = UDim2.new(1, 0, 0, 175)
+afkCard.BackgroundColor3 = THEME.Surface
+afkCard.Parent = afkPage
+addCorner(afkCard, 10)
+addStroke(afkCard, THEME.Stroke, 1)
+
+local afkTitle = Instance.new("TextLabel")
+afkTitle.Size = UDim2.new(1, -24, 0, 28)
+afkTitle.Position = UDim2.fromOffset(14, 12)
+afkTitle.BackgroundTransparency = 1
+afkTitle.Text = "Anti-AFK Protection"
+afkTitle.TextColor3 = THEME.Text
+afkTitle.Font = Enum.Font.GothamBold
+afkTitle.TextSize = 16
+afkTitle.TextXAlignment = Enum.TextXAlignment.Left
+afkTitle.Parent = afkCard
+
+local afkDesc = Instance.new("TextLabel")
+afkDesc.Size = UDim2.new(1, -24, 0, 48)
+afkDesc.Position = UDim2.fromOffset(14, 42)
+afkDesc.BackgroundTransparency = 1
+afkDesc.Text = "Mencegah kick idle bawaan Roblox dengan merespons event Idled & input berkala. Default: ON."
+afkDesc.TextColor3 = THEME.Subtext
+afkDesc.Font = Enum.Font.Gotham
+afkDesc.TextSize = 12
+afkDesc.TextWrapped = true
+afkDesc.TextXAlignment = Enum.TextXAlignment.Left
+afkDesc.TextYAlignment = Enum.TextYAlignment.Top
+afkDesc.Parent = afkCard
+
+local afkToggleBtn = Instance.new("TextButton")
+afkToggleBtn.Size = UDim2.fromOffset(160, 38)
+afkToggleBtn.Position = UDim2.fromOffset(14, 112)
+afkToggleBtn.BackgroundColor3 = THEME.Success
+afkToggleBtn.Text = "Anti-AFK: ON"
+afkToggleBtn.TextColor3 = THEME.Bg
+afkToggleBtn.Font = Enum.Font.GothamBold
+afkToggleBtn.TextSize = 13
+afkToggleBtn.Parent = afkCard
+addCorner(afkToggleBtn, 8)
+
+local function refreshAfkUi()
+	if antiAfkEnabled then
+		afkToggleBtn.BackgroundColor3 = THEME.Success
+		afkToggleBtn.Text = "Anti-AFK: ON"
+		afkToggleBtn.TextColor3 = THEME.Bg
+	else
+		afkToggleBtn.BackgroundColor3 = THEME.Danger
+		afkToggleBtn.Text = "Anti-AFK: OFF"
+		afkToggleBtn.TextColor3 = THEME.Text
+	end
+end
+
+afkToggleBtn.MouseButton1Click:Connect(function()
+	antiAfkEnabled = not antiAfkEnabled
+	refreshAfkUi()
+	statusLabel.Text = "Status: Anti-AFK " .. (antiAfkEnabled and "AKTIF" or "MATI")
+end)
+
+-- ==========================================
+-- TAB 3: SERVER HOP
+-- ==========================================
+createTabButton("ServerHop", "Server Hop", 3)
+local serverPage = createTabPage("ServerHop")
+
+local serverToolbar = Instance.new("Frame")
+serverToolbar.Size = UDim2.new(1, 0, 0, 34)
+serverToolbar.BackgroundTransparency = 1
+serverToolbar.Parent = serverPage
+
+local refreshServerBtn = Instance.new("TextButton")
+refreshServerBtn.Size = UDim2.fromOffset(125, 32)
+refreshServerBtn.BackgroundColor3 = THEME.Accent
+refreshServerBtn.Text = "Refresh Servers"
+refreshServerBtn.TextColor3 = THEME.Text
+refreshServerBtn.Font = Enum.Font.GothamBold
+refreshServerBtn.TextSize = 11
+refreshServerBtn.Parent = serverToolbar
+addCorner(refreshServerBtn, 8)
+
+local resetMarkerBtn = Instance.new("TextButton")
+resetMarkerBtn.Size = UDim2.fromOffset(135, 32)
+resetMarkerBtn.Position = UDim2.fromOffset(133, 0)
+resetMarkerBtn.BackgroundColor3 = THEME.SurfaceAlt
+resetMarkerBtn.Text = "Reset Tanda Server"
+resetMarkerBtn.TextColor3 = THEME.Text
+resetMarkerBtn.Font = Enum.Font.GothamSemibold
+resetMarkerBtn.TextSize = 11
+resetMarkerBtn.Parent = serverToolbar
+addCorner(resetMarkerBtn, 8)
+addStroke(resetMarkerBtn, THEME.Stroke, 1)
+
+local pingBadge = Instance.new("TextLabel")
+pingBadge.Size = UDim2.new(1, -276, 1, 0)
+pingBadge.Position = UDim2.fromOffset(276, 0)
+pingBadge.BackgroundTransparency = 1
+pingBadge.Text = "Ping: -- ms"
+pingBadge.TextColor3 = THEME.Subtext
+pingBadge.Font = Enum.Font.GothamSemibold
+pingBadge.TextSize = 11
+pingBadge.TextXAlignment = Enum.TextXAlignment.Right
+pingBadge.Parent = serverToolbar
+
+RunService.Heartbeat:Connect(function()
+	local pingSec = player:GetNetworkPing()
+	local pingMs = math.max(1, math.round(pingSec * 1000))
+	pingBadge.Text = string.format("Ping: %d ms", pingMs)
+end)
+
+local serverScroll = Instance.new("ScrollingFrame")
+serverScroll.Size = UDim2.new(1, 0, 1, -40)
+serverScroll.Position = UDim2.fromOffset(0, 40)
+serverScroll.BackgroundColor3 = THEME.Surface
+serverScroll.BorderSizePixel = 0
+serverScroll.ScrollBarThickness = 5
+serverScroll.CanvasSize = UDim2.fromOffset(0, 0)
+serverScroll.Parent = serverPage
+addCorner(serverScroll, 10)
+addStroke(serverScroll, THEME.Stroke, 1)
+
+local serverLayout = Instance.new("UIListLayout")
+serverLayout.SortOrder = Enum.SortOrder.LayoutOrder
+serverLayout.Padding = UDim.new(0, 6)
+serverLayout.Parent = serverScroll
+
+local serverPad = Instance.new("UIPadding")
+serverPad.PaddingTop = UDim.new(0, 8)
+serverPad.PaddingBottom = UDim.new(0, 8)
+serverPad.PaddingLeft = UDim.new(0, 8)
+serverPad.PaddingRight = UDim.new(0, 8)
+serverPad.Parent = serverScroll
+
+serverLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	serverScroll.CanvasSize = UDim2.fromOffset(0, serverLayout.AbsoluteContentSize.Y + 18)
+end)
+
+type ServerEntry = {
+	id: string,
+	playing: number,
+	maxPlayers: number,
+	ping: number,
+}
+
+local function fetchServersFewestFirst(): { ServerEntry }
+	local results: { ServerEntry } = {}
+	local url = string.format(
+		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+		game.PlaceId
+	)
+
+	local ok, raw = pcall(function()
+		return HttpService:GetAsync(url)
+	end)
+
+	if ok and type(raw) == "string" then
+		local decodeOk, decoded = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if decodeOk and type(decoded) == "table" and type(decoded.data) == "table" then
+			for _, item in ipairs(decoded.data) do
+				if type(item.id) == "string" and item.id ~= game.JobId then
+					table.insert(results, {
+						id = item.id,
+						playing = tonumber(item.playing) or 0,
+						maxPlayers = tonumber(item.maxPlayers) or 0,
+						ping = tonumber(item.ping) or math.round(player:GetNetworkPing() * 1000),
+					})
+				end
+			end
+		end
+	end
+
+	table.sort(results, function(a, b)
+		if a.playing == b.playing then
+			return a.ping < b.ping
+		end
+		return a.playing < b.playing
+	end)
+
+	return results
+end
+
+local function rebuildServerList()
+	for _, child in ipairs(serverScroll:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+
+	local servers = fetchServersFewestFirst()
+	if #servers == 0 then
+		local emptyRow = Instance.new("Frame")
+		emptyRow.Size = UDim2.new(1, 0, 0, 56)
+		emptyRow.BackgroundColor3 = THEME.SurfaceAlt
+		emptyRow.Parent = serverScroll
+		addCorner(emptyRow, 8)
+
+		local msg = Instance.new("TextLabel")
+		msg.Size = UDim2.new(1, -16, 1, 0)
+		msg.Position = UDim2.fromOffset(8, 0)
+		msg.BackgroundTransparency = 1
+		msg.Text = "Tidak ada data server eksternal (pastikan HTTP Requests aktif / gunakan proxy server jika diblokir di client)."
+		msg.TextColor3 = THEME.Subtext
+		msg.Font = Enum.Font.Gotham
+		msg.TextSize = 11
+		msg.TextWrapped = true
+		msg.Parent = emptyRow
+		applyZIndexRecursively(mainFrame, 100000)
+		return
+	end
+
+	for idx, srv in ipairs(servers) do
+		local alreadyVisited = visitedServers[srv.id] == true
+
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 46)
+		row.LayoutOrder = idx
+		row.BackgroundColor3 = THEME.SurfaceAlt
+		row.Parent = serverScroll
+		addCorner(row, 8)
+
+		local infoLbl = Instance.new("TextLabel")
+		infoLbl.Size = UDim2.new(1, -165, 0, 20)
+		infoLbl.Position = UDim2.fromOffset(10, 4)
+		infoLbl.BackgroundTransparency = 1
+		infoLbl.Text = string.format("Players: %d/%d  •  Ping: %d ms", srv.playing, srv.maxPlayers, srv.ping)
+		infoLbl.TextColor3 = THEME.Text
+		infoLbl.Font = Enum.Font.GothamBold
+		infoLbl.TextSize = 12
+		infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+		infoLbl.Parent = row
+
+		local statusTag = Instance.new("TextLabel")
+		statusTag.Size = UDim2.new(1, -165, 0, 16)
+		statusTag.Position = UDim2.fromOffset(10, 24)
+		statusTag.BackgroundTransparency = 1
+		if alreadyVisited then
+			statusTag.Text = "● Sudah Pernah Dimasuki (" .. string.sub(srv.id, 1, 8) .. "...)"
+			statusTag.TextColor3 = THEME.Warning
+		else
+			statusTag.Text = "○ Belum Pernah Dimasuki (" .. string.sub(srv.id, 1, 8) .. "...)"
+			statusTag.TextColor3 = THEME.Success
+		end
+		statusTag.Font = Enum.Font.GothamSemibold
+		statusTag.TextSize = 10
+		statusTag.TextXAlignment = Enum.TextXAlignment.Left
+		statusTag.Parent = row
+
+		local joinBtn = Instance.new("TextButton")
+		joinBtn.Size = UDim2.fromOffset(74, 28)
+		joinBtn.Position = UDim2.new(1, -84, 0.5, -14)
+		joinBtn.BackgroundColor3 = THEME.Accent
+		joinBtn.Text = "Hop"
+		joinBtn.TextColor3 = THEME.Text
+		joinBtn.Font = Enum.Font.GothamBold
+		joinBtn.TextSize = 11
+		joinBtn.Parent = row
+		addCorner(joinBtn, 6)
+
+		joinBtn.MouseButton1Click:Connect(function()
+			visitedServers[srv.id] = true
+			statusLabel.Text = "Status: Teleport ke server " .. string.sub(srv.id, 1, 8)
+			pcall(function()
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, player)
+			end)
+		end)
+	end
+
+	applyZIndexRecursively(mainFrame, 100000)
+end
+
+refreshServerBtn.MouseButton1Click:Connect(function()
+	statusLabel.Text = "Status: Memuat daftar server..."
+	rebuildServerList()
+	statusLabel.Text = "Status: Daftar server diperbarui"
+end)
+
+resetMarkerBtn.MouseButton1Click:Connect(function()
+	resetVisitedServers()
+	rebuildServerList()
+	statusLabel.Text = "Status: Tanda server direset"
+end)
+
+-- ==========================================
+-- INISIALISASI AWAL & TOPMOST
+-- ==========================================
+tabPages["Zones"].Visible = true
+tabButtons["Zones"].BackgroundColor3 = THEME.Accent
+tabButtons["Zones"].TextColor3 = THEME.Text
+
+rebuildZoneList()
+rebuildServerList()
+bringToFront()
