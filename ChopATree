@@ -88,9 +88,9 @@ local ZONE_1_TO_25_LOOKUP: { [number]: { rawKey: string, customName: string, sho
 	[20] = { rawKey = "Zone20", customName = "Ember Wastes", shortLabel = "Zone20 Ember Wastes" },
 	[21] = { rawKey = "Zone21", customName = "Frozen Throne", shortLabel = "Zone21 Frozen Throne" },
 	[22] = { rawKey = "Zone22", customName = "Cosmic Gate", shortLabel = "Zone22 Cosmic Gate" },
-	[23] = { rawKey = "Zone23", customName = "Zone23", shortLabel = "Zone23" },
-	[24] = { rawKey = "Zone24", customName = "Zone24", shortLabel = "Zone24" },
-	[25] = { rawKey = "Zone25", customName = "Zone25", shortLabel = "Zone25" },
+	[23] = { rawKey = "Zone23", customName = "Zone23", shortLabel = "Zone23 Steam Factory" },
+	[24] = { rawKey = "Zone24", customName = "Zone24", shortLabel = "Zone24 Neon City" },
+	[25] = { rawKey = "Zone25", customName = "Zone25", shortLabel = "Zone25 Mecha Fortress" },
 })
 
 local LOCKED_HOME_PATH_SEGMENTS = table.freeze({ "Plots", "Plot2", "Plate" })
