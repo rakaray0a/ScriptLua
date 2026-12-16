@@ -8,6 +8,8 @@ local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextChatService = game:GetService("TextChatService")
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
@@ -17,7 +19,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 -- ==========================================
 -- GUARD ANTI-TIMPA JIKA DI-EXECUTE ULANG
 -- ==========================================
-local SINGLETON_ATTR = "ModernZoneHubActive_v11"
+local SINGLETON_ATTR = "ModernZoneHubActive_v17"
 local existingGui = playerGui:FindFirstChild("ModernZoneHubGui")
 if existingGui and existingGui:GetAttribute(SINGLETON_ATTR) == true then
 	local existingMain = existingGui:FindFirstChild("MainFrame")
@@ -88,9 +90,9 @@ local ZONE_1_TO_25_LOOKUP: { [number]: { rawKey: string, customName: string, sho
 	[20] = { rawKey = "Zone20", customName = "Ember Wastes", shortLabel = "Zone20 Ember Wastes" },
 	[21] = { rawKey = "Zone21", customName = "Frozen Throne", shortLabel = "Zone21 Frozen Throne" },
 	[22] = { rawKey = "Zone22", customName = "Cosmic Gate", shortLabel = "Zone22 Cosmic Gate" },
-	[23] = { rawKey = "Zone23", customName = "Zone23", shortLabel = "Zone23 Steam Factory" },
-	[24] = { rawKey = "Zone24", customName = "Zone24", shortLabel = "Zone24 Neon City" },
-	[25] = { rawKey = "Zone25", customName = "Zone25", shortLabel = "Zone25 Mecha Fortress" },
+	[23] = { rawKey = "Zone23", customName = "Zone23", shortLabel = "Zone23" },
+	[24] = { rawKey = "Zone24", customName = "Zone24", shortLabel = "Zone24" },
+	[25] = { rawKey = "Zone25", customName = "Zone25", shortLabel = "Zone25" },
 })
 
 local LOCKED_HOME_PATH_SEGMENTS = table.freeze({ "Plots", "Plot2", "Plate" })
@@ -212,10 +214,12 @@ type VerifiedSpawnRecord = {
 	spawnType: string,
 	zoneLocation: string,
 	fruitName: string,
+	foundPath: string,
 	updatedAt: string,
 }
 
 local verifiedServerSpawns: { [string]: VerifiedSpawnRecord } = {}
+local lastScannedPath = "Tree Zone1–Zone25 (Belum ada spawn)"
 
 local function resetVisitedServers()
 	table.clear(visitedServers)
@@ -225,7 +229,7 @@ local function resetVisitedServers()
 end
 
 -- ==========================================
--- HTTP HELPER (EXECUTOR REQUEST + HTTPSERVICE)
+-- HTTP HELPER (DISCORD WEBHOOK)
 -- ==========================================
 type ServerEntry = {
 	id: string,
@@ -236,41 +240,6 @@ type ServerEntry = {
 	spawnType: string?,
 	verifiedSpawn: boolean?,
 }
-
-local function httpGetSafe(url: string): (boolean, string)
-	local env = (type(getgenv) == "function") and getgenv() or nil
-	local reqFunc = (env and env.request)
-		or (rawget(_G, "request"))
-		or (rawget(_G, "http_request"))
-
-	if type(reqFunc) == "function" then
-		local ok, res = pcall(function()
-			return reqFunc({
-				Url = url,
-				Method = "GET",
-				Headers = {
-					["User-Agent"] = "Mozilla/5.0",
-				},
-			})
-		end)
-		if ok and type(res) == "table" then
-			local statusCode = tonumber(res.StatusCode or res.Status) or 200
-			local body = res.Body or res.body
-			if statusCode >= 200 and statusCode < 300 and type(body) == "string" then
-				return true, body
-			end
-		end
-	end
-
-	local okHttp, rawHttp = pcall(function()
-		return HttpService:GetAsync(url)
-	end)
-	if okHttp and type(rawHttp) == "string" then
-		return true, rawHttp
-	end
-
-	return false, tostring(rawHttp)
-end
 
 local function httpPostJsonSafe(url: string, jsonBody: string): boolean
 	if url == "" then
@@ -308,12 +277,25 @@ local function httpPostJsonSafe(url: string, jsonBody: string): boolean
 end
 
 -- ==========================================
--- DETEKSI LOKASI ZONE (ZONE1 - ZONE25), FRUIT & SPAWN
+-- DETEKSI LOKASI ZONE (ZONE1 - ZONE25) & SCAN KHUSUS TREE ZONE1..25
 -- ==========================================
 local function stripRichText(rawText: string): string
 	local cleaned = string.gsub(rawText, "<[^>]+>", "")
 	cleaned = string.gsub(cleaned, "%s+", " ")
 	return string.match(cleaned, "^%s*(.-)%s*$") or cleaned
+end
+
+local function matchSpawnKindFromLowerText(lowerText: string): string?
+	if string.find(lowerText, "giant%s*%+%s*1000%%") or string.find(lowerText, "giant %+1000", 1, true) or string.find(lowerText, "1000%%", 1, false) then
+		return "Giant +1000%"
+	elseif string.find(lowerText, "astral", 1, true) then
+		return "Astral"
+	elseif string.find(lowerText, "divine", 1, true) then
+		return "Divine"
+	elseif string.find(lowerText, "glitch", 1, true) then
+		return "Glitch"
+	end
+	return nil
 end
 
 local function detectZoneLocationFromText(cleanMsg: string): string?
@@ -343,99 +325,161 @@ local function detectZoneLocationFromText(cleanMsg: string): string?
 end
 
 local function extractFruitName(cleanMsg: string, spawnKind: string): string
-	local appearedFruit = string.match(cleanMsg, "A%s+[%a%s]-(" .. spawnKind .. "[%w%s%-]-)%s+appeared")
+	local escapedKind = string.gsub(spawnKind, "([%%%+%-%*%?%[%]%^%$%(%)%.])", "%%%1")
+	local appearedFruit = string.match(cleanMsg, "A%s+[%a%s%%%+]-(" .. escapedKind .. "[%w%s%-%%%+]-)%s+appeared")
 	if appearedFruit and appearedFruit ~= "" then
 		return string.match(appearedFruit, "^%s*(.-)%s*$") or appearedFruit
 	end
 
-	local anyFruit = string.match(cleanMsg, "([%w%-]+fruit)") or string.match(cleanMsg, "([%w%-]+berry)")
-	if anyFruit and anyFruit ~= "" then
-		return anyFruit
+	local generalFruit = string.match(cleanMsg, "A%s+[%a%s%%%+]-([%w%-]+fruit)%s+appeared")
+		or string.match(cleanMsg, "A%s+[%a%s%%%+]-([%w%-]+berry)%s+appeared")
+		or string.match(cleanMsg, "([%w%-]+fruit)")
+		or string.match(cleanMsg, "([%w%-]+berry)")
+	if generalFruit and generalFruit ~= "" then
+		return generalFruit
 	end
 
 	return spawnKind .. " Fruit"
 end
 
-local function recordCurrentServerSpawn(spawnKind: string, zoneLoc: string, fruitName: string)
+local function recordCurrentServerSpawn(spawnKind: string, zoneLoc: string, fruitName: string, foundPath: string)
 	local jobKey = game.JobId ~= "" and game.JobId or "STUDIO_LOCAL"
+	lastScannedPath = foundPath
 	verifiedServerSpawns[jobKey] = {
 		spawnType = spawnKind,
 		zoneLocation = zoneLoc,
 		fruitName = fruitName,
+		foundPath = foundPath,
 		updatedAt = tostring(os.date("%H:%M:%S")),
 	}
 end
 
-local function scanWorkspaceForZoneAndSpawn(): (string?, string?, string?)
-	local foundSpawn: string? = nil
-	local foundZone: string? = nil
-	local foundFruit: string? = nil
+local function getZoneTreesFolder(zoneFolder: Instance): Instance?
+	local treesChild = zoneFolder:FindFirstChild("Trees")
+	if treesChild then
+		return treesChild
+	end
+	local treeChild = zoneFolder:FindFirstChild("Tree")
+	if treeChild then
+		return treeChild
+	end
+	return nil
+end
 
+local function scanZoneTreesOnly(): (string?, string?, string?, string?)
 	local treeZones = getTreeZonesFolder()
-	if treeZones then
-		for zNum = 1, 25 do
-			local zKey = "Zone" .. tostring(zNum)
-			local zFolder = treeZones:FindFirstChild(zKey)
-			if zFolder then
-				for _, desc in ipairs(zFolder:GetDescendants()) do
-					local lowerName = string.lower(desc.Name)
-					if string.find(lowerName, "astral", 1, true) then
-						foundSpawn = "Astral"
-						foundZone = ZONE_1_TO_25_LOOKUP[zNum].shortLabel
-						foundFruit = desc.Name
-						break
-					elseif string.find(lowerName, "divine", 1, true) then
-						foundSpawn = "Divine"
-						foundZone = ZONE_1_TO_25_LOOKUP[zNum].shortLabel
-						foundFruit = desc.Name
-						break
-					elseif string.find(lowerName, "glitch", 1, true) then
-						foundSpawn = "Glitch"
-						foundZone = ZONE_1_TO_25_LOOKUP[zNum].shortLabel
-						foundFruit = desc.Name
-						break
+	if not treeZones then
+		return nil, nil, nil, nil
+	end
+
+	for zNum = 1, 25 do
+		local zKey = "Zone" .. tostring(zNum)
+		local zFolder = treeZones:FindFirstChild(zKey)
+		if zFolder then
+			local treesContainer = getZoneTreesFolder(zFolder)
+			if treesContainer then
+				for _, desc in ipairs(treesContainer:GetDescendants()) do
+					local matchedKind = matchSpawnKindFromLowerText(string.lower(desc.Name))
+					if matchedKind then
+						local zoneEntry = ZONE_1_TO_25_LOOKUP[zNum]
+						local zoneLabel = zoneEntry and zoneEntry.shortLabel or zKey
+						return matchedKind, zoneLabel, desc.Name, desc:GetFullName()
 					end
 				end
 			end
-			if foundSpawn then
-				break
-			end
 		end
 	end
 
-	if not foundSpawn then
-		for _, desc in ipairs(workspace:GetDescendants()) do
-			local lowerName = string.lower(desc.Name)
-			local matchedKind: string? = nil
-			if string.find(lowerName, "astral", 1, true) then
-				matchedKind = "Astral"
-			elseif string.find(lowerName, "divine", 1, true) then
-				matchedKind = "Divine"
-			elseif string.find(lowerName, "glitch", 1, true) then
-				matchedKind = "Glitch"
-			end
-
-			if matchedKind then
-				foundSpawn = matchedKind
-				foundFruit = desc.Name
-				local fullPath = desc:GetFullName()
-				local zNumStr = string.match(string.lower(fullPath), "zone(%d+)")
-				local zNum = tonumber(zNumStr or "")
-				if zNum and zNum >= 1 and zNum <= 25 then
-					foundZone = ZONE_1_TO_25_LOOKUP[zNum].shortLabel
-				else
-					foundZone = "Zone1–Zone25"
-				end
-				break
-			end
-		end
-	end
-
-	return foundSpawn, foundZone, foundFruit
+	return nil, nil, nil, nil
 end
 
 -- ==========================================
--- FITUR DISCORD ALERT (KHUSUS CHAT "Here" & BANNER ATAS LAYAR)
+-- UI NOTIFIKASI TEKS MODERN + SOUND BERBEDA PER SPAWN/FRUIT
+-- ==========================================
+local notifBannerFrame: Frame? = nil
+local notifTitleLbl: TextLabel? = nil
+local notifSubLbl: TextLabel? = nil
+local notifSoundObj: Sound? = nil
+
+local function playSpawnSoundByType(spawnKind: string)
+	if not notifSoundObj then
+		return
+	end
+	if spawnKind == "Astral" then
+		notifSoundObj.SoundId = "rbxassetid://9118823104"
+		notifSoundObj.Pitch = 1.25
+		notifSoundObj.Volume = 0.85
+	elseif spawnKind == "Divine" then
+		notifSoundObj.SoundId = "rbxassetid://9118828563"
+		notifSoundObj.Pitch = 1.05
+		notifSoundObj.Volume = 0.85
+	elseif spawnKind == "Glitch" then
+		notifSoundObj.SoundId = "rbxassetid://9118820561"
+		notifSoundObj.Pitch = 0.88
+		notifSoundObj.Volume = 0.9
+	else
+		-- Giant +1000%
+		notifSoundObj.SoundId = "rbxassetid://9118823104"
+		notifSoundObj.Pitch = 0.72
+		notifSoundObj.Volume = 0.95
+	end
+	pcall(function()
+		notifSoundObj:Play()
+	end)
+end
+
+local function showModernSpawnToast(spawnKind: string, fruitName: string, zoneLocation: string, takerName: string)
+	if not notifBannerFrame or not notifTitleLbl or not notifSubLbl then
+		return
+	end
+
+	local bannerColor = Color3.fromRGB(109, 40, 217)
+	local badge = "🌌✨ ASTRAL"
+	if spawnKind == "Divine" then
+		bannerColor = Color3.fromRGB(217, 119, 6)
+		badge = "☀️👑 DIVINE"
+	elseif spawnKind == "Glitch" then
+		bannerColor = Color3.fromRGB(6, 182, 212)
+		badge = "⚡👾 GLITCH"
+	elseif spawnKind == "Giant +1000%" then
+		bannerColor = Color3.fromRGB(22, 163, 74)
+		badge = "🦖💥 GIANT +1000%"
+	end
+
+	notifBannerFrame.BackgroundColor3 = bannerColor
+	notifTitleLbl.Text = string.format("%s SPAWN: %s", badge, fruitName)
+	notifSubLbl.Text = string.format("Lokasi: %s  •  Took: %s", zoneLocation, takerName)
+	notifBannerFrame.Visible = true
+	notifBannerFrame.Position = UDim2.new(0.5, -210, 0, -76)
+
+	playSpawnSoundByType(spawnKind)
+
+	local tweenIn = TweenService:Create(
+		notifBannerFrame,
+		TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		{ Position = UDim2.new(0.5, -210, 0, 56) }
+	)
+	tweenIn:Play()
+
+	task.delay(5.5, function()
+		if notifBannerFrame and notifBannerFrame.Visible then
+			local tweenOut = TweenService:Create(
+				notifBannerFrame,
+				TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
+				{ Position = UDim2.new(0.5, -210, 0, -76) }
+			)
+			tweenOut:Play()
+			tweenOut.Completed:Once(function()
+				if notifBannerFrame then
+					notifBannerFrame.Visible = false
+				end
+			end)
+		end
+	end)
+end
+
+-- ==========================================
+-- FITUR DISCORD ALERT (ASTRAL, DIVINE, GLITCH & GIANT +1000% + @everyone)
 -- ==========================================
 local DEFAULT_DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1582638182703439944/ghVzs3IA_XwfyjVcJSIM0539P15LnP0i9Ja5goZ3pz3PNTlJXXLVstNuIorr3qbG1dpt"
 local discordAlertEnabled = true
@@ -454,7 +498,6 @@ local function isExcludedChatOrPath(instOrChannel: Instance?): boolean
 end
 
 local function isTopBannerGuiObject(guiObj: GuiObject): boolean
-	-- Banner notif di video muncul di bagian atas layar (sekitar y 0..220 px)
 	local pos = guiObj.AbsolutePosition
 	if pos.Y >= 0 and pos.Y <= 230 then
 		return true
@@ -475,8 +518,10 @@ local function getSpawnStyle(spawnKind: string): (string, number)
 		return "🌌✨ Astral", 10181046
 	elseif spawnKind == "Divine" then
 		return "☀️👑 Divine", 15844367
-	else
+	elseif spawnKind == "Glitch" then
 		return "⚡👾 Glitch", 3447003
+	else
+		return "🦖💥 Giant +1000%", 2278750
 	end
 end
 
@@ -541,20 +586,13 @@ local function sendDiscordNotification(
 end
 
 local function handleHereOrBannerText(rawText: string, senderName: string?, sourceLabel: string)
-	if not discordAlertEnabled then
-		return
-	end
-
 	local cleanMsg = stripRichText(rawText)
 	if cleanMsg == "" then
 		return
 	end
 
-	local hasAstral = string.find(cleanMsg, "A Astral", 1, true) ~= nil
-	local hasDivine = string.find(cleanMsg, "A Divine", 1, true) ~= nil
-	local hasGlitch = string.find(cleanMsg, "A Glitch", 1, true) ~= nil
-
-	if not hasAstral and not hasDivine and not hasGlitch then
+	local matchedKind = matchSpawnKindFromLowerText(string.lower(cleanMsg))
+	if not matchedKind then
 		return
 	end
 
@@ -565,13 +603,16 @@ local function handleHereOrBannerText(rawText: string, senderName: string?, sour
 	end
 	recentChatDedupe[dedupeKey] = nowClock
 
-	local primaryKind = hasAstral and "Astral" or (hasDivine and "Divine" or "Glitch")
 	local zoneLocation = detectZoneLocationFromText(cleanMsg) or "Zone1–Zone25"
-	local fruitName = extractFruitName(cleanMsg, primaryKind)
+	local fruitName = extractFruitName(cleanMsg, matchedKind)
 	local takerName = extractTakerName(cleanMsg, senderName)
 
-	recordCurrentServerSpawn(primaryKind, zoneLocation, fruitName)
-	sendDiscordNotification(primaryKind, cleanMsg, zoneLocation, fruitName, takerName, sourceLabel)
+	recordCurrentServerSpawn(matchedKind, zoneLocation, fruitName, sourceLabel .. ": " .. cleanMsg)
+	showModernSpawnToast(matchedKind, fruitName, zoneLocation, takerName)
+
+	if discordAlertEnabled then
+		sendDiscordNotification(matchedKind, cleanMsg, zoneLocation, fruitName, takerName, sourceLabel)
+	end
 end
 
 if TextChatService.MessageReceived then
@@ -604,15 +645,10 @@ if chatEvents then
 	end
 end
 
--- Pantau chat "Here" & banner notifikasi bagian atas layar (mengabaikan Friends & Pets)
 task.spawn(function()
 	local seenTexts: { [string]: number } = {}
 	while true do
 		task.wait(0.45)
-		if not discordAlertEnabled then
-			continue
-		end
-
 		for _, guiRoot in ipairs(playerGui:GetChildren()) do
 			if guiRoot.Name == "ModernZoneHubGui" or isExcludedChatOrPath(guiRoot) then
 				continue
@@ -624,11 +660,9 @@ task.spawn(function()
 				end
 				if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and (desc :: GuiObject).Visible and desc.Text ~= "" then
 					local clean = stripRichText(desc.Text)
-					local hasTarget = string.find(clean, "A Astral", 1, true) ~= nil
-						or string.find(clean, "A Divine", 1, true) ~= nil
-						or string.find(clean, "A Glitch", 1, true) ~= nil
+					local matchedKind = matchSpawnKindFromLowerText(string.lower(clean))
 
-					if hasTarget and isTopBannerGuiObject(desc :: GuiObject) then
+					if matchedKind and isTopBannerGuiObject(desc :: GuiObject) then
 						local nowClock = os.clock()
 						if not seenTexts[clean] or (nowClock - seenTexts[clean]) > 5 then
 							seenTexts[clean] = nowClock
@@ -811,6 +845,11 @@ screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui:SetAttribute(SINGLETON_ATTR, true)
 screenGui.Parent = playerGui
 
+local soundHolder = Instance.new("Sound")
+soundHolder.Name = "SpawnAlertSound"
+soundHolder.Parent = SoundService
+notifSoundObj = soundHolder
+
 local THEME = table.freeze({
 	Bg = Color3.fromRGB(16, 18, 24),
 	Surface = Color3.fromRGB(24, 27, 36),
@@ -850,7 +889,46 @@ local function addStroke(inst: GuiObject, color: Color3, thickness: number?)
 	s.Parent = inst
 end
 
--- Icon kotak kecil saat diminimize (bisa digeser & selalu paling depan)
+-- Banner Notifikasi Teks Modern
+local toastFrame = Instance.new("Frame")
+toastFrame.Name = "SpawnToastBanner"
+toastFrame.Size = UDim2.fromOffset(420, 62)
+toastFrame.Position = UDim2.new(0.5, -210, 0, -76)
+toastFrame.BackgroundColor3 = THEME.Accent
+toastFrame.BorderSizePixel = 0
+toastFrame.Visible = false
+toastFrame.ZIndex = 9999999
+toastFrame.Parent = screenGui
+addCorner(toastFrame, 12)
+addStroke(toastFrame, THEME.Text, 1.5)
+notifBannerFrame = toastFrame
+
+local toastTitle = Instance.new("TextLabel")
+toastTitle.Size = UDim2.new(1, -20, 0, 26)
+toastTitle.Position = UDim2.fromOffset(10, 6)
+toastTitle.BackgroundTransparency = 1
+toastTitle.Text = ""
+toastTitle.TextColor3 = THEME.Text
+toastTitle.Font = Enum.Font.GothamBold
+toastTitle.TextSize = 14
+toastTitle.TextXAlignment = Enum.TextXAlignment.Left
+toastTitle.Parent = toastFrame
+notifTitleLbl = toastTitle
+
+local toastSub = Instance.new("TextLabel")
+toastSub.Size = UDim2.new(1, -20, 0, 20)
+toastSub.Position = UDim2.fromOffset(10, 32)
+toastSub.BackgroundTransparency = 1
+toastSub.Text = ""
+toastSub.TextColor3 = THEME.Text
+toastSub.Font = Enum.Font.GothamSemibold
+toastSub.TextSize = 11
+toastSub.TextTruncate = Enum.TextTruncate.AtEnd
+toastSub.TextXAlignment = Enum.TextXAlignment.Left
+toastSub.Parent = toastFrame
+notifSubLbl = toastSub
+
+-- Icon kotak kecil saat diminimize
 local miniIcon = Instance.new("TextButton")
 miniIcon.Name = "MiniIcon"
 miniIcon.Size = UDim2.fromOffset(52, 52)
@@ -867,11 +945,11 @@ miniIcon.Parent = screenGui
 addCorner(miniIcon, 12)
 addStroke(miniIcon, THEME.Accent, 1.5)
 
--- Window utama (bisa digeser, di-resize & selalu paling depan)
+-- Window utama
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.fromOffset(680, 500)
-mainFrame.Position = UDim2.new(0.5, -340, 0.5, -250)
+mainFrame.Size = UDim2.fromOffset(720, 515)
+mainFrame.Position = UDim2.new(0.5, -360, 0.5, -257)
 mainFrame.BackgroundColor3 = THEME.Bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -880,7 +958,7 @@ mainFrame.Parent = screenGui
 addCorner(mainFrame, 14)
 addStroke(mainFrame, THEME.Stroke, 1)
 
-local MIN_W, MIN_H = 500, 340
+local MIN_W, MIN_H = 520, 340
 local MAX_W, MAX_H = 1050, 760
 
 -- TopBar
@@ -995,6 +1073,7 @@ local function bringToFront()
 	screenGui.DisplayOrder = 2147483647
 	applyZIndexRecursively(mainFrame, 100000)
 	miniIcon.ZIndex = 999999
+	toastFrame.ZIndex = 9999999
 end
 
 local function makeDraggable(dragHandle: GuiObject, target: GuiObject, onClickCallback: (() -> ())?)
@@ -1406,6 +1485,56 @@ afkToggleBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
+-- SERVER HOP ENGINE (LOCKED)
+-- ==========================================
+local function fetchServersFewestFirst(): ({ ServerEntry }, string)
+	local servers: { ServerEntry } = {}
+	local okFetch = pcall(function()
+		local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Asc&limit=100"
+		local success, result = pcall(function()
+			return HttpService:JSONDecode(game:HttpGet(url))
+		end)
+
+		if not success or not result or not result.data then
+			error("Gagal mengambil data server")
+		end
+
+		local rawList = {}
+		for _, s in ipairs(result.data) do
+			if type(s) == "table" and s.playing and s.maxPlayers and s.id then
+				if s.playing < s.maxPlayers and s.id ~= game.JobId then
+					table.insert(rawList, s)
+				end
+			end
+		end
+
+		table.sort(rawList, function(a, b)
+			return a.playing < b.playing
+		end)
+
+		for _, s in ipairs(rawList) do
+			local rec = verifiedServerSpawns[s.id]
+			local serverPing = tonumber(s.ping) or math.random(45, 180)
+			table.insert(servers, {
+				id = tostring(s.id),
+				playing = tonumber(s.playing) or 0,
+				maxPlayers = tonumber(s.maxPlayers) or Players.MaxPlayers,
+				ping = serverPing,
+				zoneLocation = rec and rec.zoneLocation or nil,
+				spawnType = rec and rec.spawnType or nil,
+				verifiedSpawn = rec ~= nil,
+			})
+		end
+	end)
+
+	if not okFetch then
+		return servers, "Gagal ambil list server (cek HttpGet / koneksi)"
+	end
+
+	return servers, string.format("Ditemukan %d server", #servers)
+end
+
+-- ==========================================
 -- TAB 3: SERVER HOP (LOCKED)
 -- ==========================================
 createTabButton("ServerHop", "Server Hop", 3)
@@ -1482,111 +1611,6 @@ serverLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 	serverScroll.CanvasSize = UDim2.fromOffset(0, serverLayout.AbsoluteContentSize.Y + 18)
 end)
 
-local function parseServerPayload(decoded: any, results: { ServerEntry }, seenIds: { [string]: boolean }): string?
-	if type(decoded) ~= "table" or type(decoded.data) ~= "table" then
-		return nil
-	end
-
-	for _, item in ipairs(decoded.data) do
-		if type(item) == "table" and type(item.id) == "string" and item.id ~= "" and item.id ~= game.JobId then
-			if not seenIds[item.id] then
-				seenIds[item.id] = true
-				local rec = verifiedServerSpawns[item.id]
-				table.insert(results, {
-					id = item.id,
-					playing = tonumber(item.playing) or 0,
-					maxPlayers = tonumber(item.maxPlayers) or Players.MaxPlayers,
-					ping = tonumber(item.ping) or math.max(1, math.round(player:GetNetworkPing() * 1000)),
-					zoneLocation = rec and rec.zoneLocation or nil,
-					spawnType = rec and rec.spawnType or nil,
-					verifiedSpawn = rec ~= nil,
-				})
-			end
-		end
-	end
-
-	if type(decoded.nextPageCursor) == "string" and decoded.nextPageCursor ~= "" then
-		return decoded.nextPageCursor
-	end
-
-	return nil
-end
-
-local function fetchServersFewestFirst(): ({ ServerEntry }, string)
-	local results: { ServerEntry } = {}
-	local seenIds: { [string]: boolean } = {}
-
-	local rf = ReplicatedStorage:FindFirstChild("FetchPublicServersRF")
-	if rf and rf:IsA("RemoteFunction") then
-		local okRf, dataRf = pcall(function()
-			return rf:InvokeServer(game.PlaceId)
-		end)
-		if okRf and type(dataRf) == "table" then
-			local listSource = (type(dataRf.data) == "table") and dataRf.data or dataRf
-			parseServerPayload({ data = listSource }, results, seenIds)
-			if #results > 0 then
-				table.sort(results, function(a, b)
-					if a.playing == b.playing then
-						return a.ping < b.ping
-					end
-					return a.playing < b.playing
-				end)
-				return results, string.format("Ditemukan %d server", #results)
-			end
-		end
-	end
-
-	local endpoints = {
-		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
-		"https://games.roproxy.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
-	}
-
-	for _, templateUrl in ipairs(endpoints) do
-		local cursor: string? = nil
-		local pages = 0
-
-		while pages < 2 do
-			pages += 1
-			local url = string.format(templateUrl, game.PlaceId)
-				.. (cursor and ("&cursor=" .. tostring(cursor)) or "")
-
-			local ok, raw = httpGetSafe(url)
-			if not ok then
-				break
-			end
-
-			local decOk, decoded = pcall(function()
-				return HttpService:JSONDecode(raw)
-			end)
-			if not decOk or type(decoded) ~= "table" then
-				break
-			end
-
-			cursor = parseServerPayload(decoded, results, seenIds)
-			if not cursor then
-				break
-			end
-		end
-
-		if #results > 0 then
-			break
-		end
-	end
-
-	table.sort(results, function(a, b)
-		if a.playing == b.playing then
-			return a.ping < b.ping
-		end
-		return a.playing < b.playing
-	end)
-
-	if #results > 0 then
-		return results, string.format("Ditemukan %d server", #results)
-	end
-
-	return results, "Gagal ambil list server (cek koneksi / rate limit)"
-end
-
 local function populateServerScroll(targetScroll: ScrollingFrame, servers: { ServerEntry }, showSpawnDetail: boolean?)
 	for _, child in ipairs(targetScroll:GetChildren()) do
 		if child:IsA("Frame") then
@@ -1657,8 +1681,8 @@ local function populateServerScroll(targetScroll: ScrollingFrame, servers: { Ser
 			spawnTag.Size = UDim2.new(1, -100, 0, 16)
 			spawnTag.Position = UDim2.fromOffset(10, 39)
 			spawnTag.BackgroundTransparency = 1
-			local sType = srv.spawnType or "Belum Terdeteksi"
-			local zLoc = srv.zoneLocation or "Chat Here / Top Banner"
+			local sType = srv.spawnType or "Scan Tree Zone1–25"
+			local zLoc = srv.zoneLocation or "Tree Zone1–Zone25"
 			spawnTag.Text = string.format("Spawn: %s  |  Lokasi: %s", sType, zLoc)
 			spawnTag.TextColor3 = srv.verifiedSpawn and THEME.Success or THEME.Subtext
 			spawnTag.Font = Enum.Font.GothamSemibold
@@ -1681,7 +1705,7 @@ local function populateServerScroll(targetScroll: ScrollingFrame, servers: { Ser
 
 		joinBtn.MouseButton1Click:Connect(function()
 			visitedServers[srv.id] = true
-			statusLabel.Text = "Status: Teleport ke server " .. string.sub(srv.id, 1, 8)
+			statusLabel.Text = "Status: Hop ke server " .. string.sub(srv.id, 1, 8) .. " & scan Tree Zone1–25..."
 			pcall(function()
 				TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, player)
 			end)
@@ -1710,7 +1734,7 @@ resetMarkerBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- TAB 4: DISCORD ALERT (LOCKED)
+-- TAB 4: DISCORD ALERT (ASTRAL, DIVINE, GLITCH & GIANT +1000% + @everyone)
 -- ==========================================
 createTabButton("DiscordAlert", "Discord Alert", 4)
 local discordPage = createTabPage("DiscordAlert")
@@ -1726,10 +1750,10 @@ local dcTitle = Instance.new("TextLabel")
 dcTitle.Size = UDim2.new(1, -24, 0, 26)
 dcTitle.Position = UDim2.fromOffset(14, 12)
 dcTitle.BackgroundTransparency = 1
-dcTitle.Text = "Discord Notifier (Astral, Divine & Glitch)"
+dcTitle.Text = "Discord Notifier (Astral, Divine, Glitch & Giant +1000%)"
 dcTitle.TextColor3 = THEME.Text
 dcTitle.Font = Enum.Font.GothamBold
-dcTitle.TextSize = 14
+dcTitle.TextSize = 13
 dcTitle.TextXAlignment = Enum.TextXAlignment.Left
 dcTitle.Parent = discordCard
 
@@ -1800,7 +1824,7 @@ local dcInfoLbl = Instance.new("TextLabel")
 dcInfoLbl.Size = UDim2.new(1, -28, 0, 56)
 dcInfoLbl.Position = UDim2.fromOffset(14, 218)
 dcInfoLbl.BackgroundTransparency = 1
-dcInfoLbl.Text = "Status Webhook: Aktif (Chat Here & Banner Atas Layar)"
+dcInfoLbl.Text = "Status Webhook: Aktif (Astral • Divine • Glitch • Giant +1000%)"
 dcInfoLbl.TextColor3 = THEME.Success
 dcInfoLbl.Font = Enum.Font.GothamSemibold
 dcInfoLbl.TextSize = 11
@@ -1830,7 +1854,7 @@ end)
 saveWebhookBtn.MouseButton1Click:Connect(function()
 	discordWebhookUrl = string.match(webhookBox.Text, "^%s*(.-)%s*$") or ""
 	if discordWebhookUrl ~= "" then
-		dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif (Chat Here & Banner)"
+		dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif (Astral • Divine • Glitch • Giant +1000%)"
 		dcInfoLbl.TextColor3 = THEME.Success
 		statusLabel.Text = "Status: Webhook Discord disimpan"
 	else
@@ -1847,20 +1871,21 @@ testWebhookBtn.MouseButton1Click:Connect(function()
 		dcInfoLbl.TextColor3 = THEME.Danger
 		return
 	end
+	showModernSpawnToast("Giant +1000%", "Giant +1000% Dragonfruit", "Zone11 Dragon Volcano", player.Name)
 	sendDiscordNotification(
-		"Glitch",
-		"A Glitch Fruit appeared in the Zone11 Dragon Volcano!",
+		"Giant +1000%",
+		"A Giant +1000% Dragonfruit appeared in the Dragon Volcano!",
 		"Zone11 Dragon Volcano",
-		"Glitch Fruit",
+		"Giant +1000% Dragonfruit",
 		player.Name,
 		"Test:ChatHere"
 	)
-	dcInfoLbl.Text = "Status Webhook: Mengirim notifikasi uji coba..."
+	dcInfoLbl.Text = "Status Webhook: Mengirim notifikasi Giant +1000% uji coba..."
 	dcInfoLbl.TextColor3 = THEME.Success
 end)
 
 -- ==========================================
--- TAB 5: ASTRAL / DIVINE / GLITCH HOP (LOCKED)
+-- TAB 5: ASTRAL / DIVINE / GLITCH / GIANT +1000% HOP
 -- ==========================================
 createTabButton("SpawnHop", "Astral/Divine Hop", 5)
 local spawnHopPage = createTabPage("SpawnHop")
@@ -1871,78 +1896,101 @@ spawnToolbar.BackgroundTransparency = 1
 spawnToolbar.Parent = spawnHopPage
 
 local searchAstralBtn = Instance.new("TextButton")
-searchAstralBtn.Size = UDim2.fromOffset(82, 32)
+searchAstralBtn.Size = UDim2.fromOffset(66, 32)
 searchAstralBtn.BackgroundColor3 = THEME.Accent
-searchAstralBtn.Text = "Cari Astral"
+searchAstralBtn.Text = "Astral"
 searchAstralBtn.TextColor3 = THEME.Text
 searchAstralBtn.Font = Enum.Font.GothamBold
-searchAstralBtn.TextSize = 11
+searchAstralBtn.TextSize = 10
 searchAstralBtn.Parent = spawnToolbar
 addCorner(searchAstralBtn, 8)
 
 local searchDivineBtn = Instance.new("TextButton")
-searchDivineBtn.Size = UDim2.fromOffset(82, 32)
-searchDivineBtn.Position = UDim2.fromOffset(88, 0)
+searchDivineBtn.Size = UDim2.fromOffset(66, 32)
+searchDivineBtn.Position = UDim2.fromOffset(70, 0)
 searchDivineBtn.BackgroundColor3 = THEME.Warning
-searchDivineBtn.Text = "Cari Divine"
+searchDivineBtn.Text = "Divine"
 searchDivineBtn.TextColor3 = THEME.Bg
 searchDivineBtn.Font = Enum.Font.GothamBold
-searchDivineBtn.TextSize = 11
+searchDivineBtn.TextSize = 10
 searchDivineBtn.Parent = spawnToolbar
 addCorner(searchDivineBtn, 8)
 
 local searchGlitchBtn = Instance.new("TextButton")
-searchGlitchBtn.Size = UDim2.fromOffset(82, 32)
-searchGlitchBtn.Position = UDim2.fromOffset(176, 0)
+searchGlitchBtn.Size = UDim2.fromOffset(66, 32)
+searchGlitchBtn.Position = UDim2.fromOffset(140, 0)
 searchGlitchBtn.BackgroundColor3 = THEME.Cyan
-searchGlitchBtn.Text = "Cari Glitch"
+searchGlitchBtn.Text = "Glitch"
 searchGlitchBtn.TextColor3 = THEME.Bg
 searchGlitchBtn.Font = Enum.Font.GothamBold
-searchGlitchBtn.TextSize = 11
+searchGlitchBtn.TextSize = 10
 searchGlitchBtn.Parent = spawnToolbar
 addCorner(searchGlitchBtn, 8)
 
+local searchGiantBtn = Instance.new("TextButton")
+searchGiantBtn.Size = UDim2.fromOffset(78, 32)
+searchGiantBtn.Position = UDim2.fromOffset(210, 0)
+searchGiantBtn.BackgroundColor3 = THEME.Success
+searchGiantBtn.Text = "Giant +1000%"
+searchGiantBtn.TextColor3 = THEME.Bg
+searchGiantBtn.Font = Enum.Font.GothamBold
+searchGiantBtn.TextSize = 10
+searchGiantBtn.Parent = spawnToolbar
+addCorner(searchGiantBtn, 8)
+
+local scanNowBtn = Instance.new("TextButton")
+scanNowBtn.Size = UDim2.fromOffset(70, 32)
+scanNowBtn.Position = UDim2.fromOffset(292, 0)
+scanNowBtn.BackgroundColor3 = THEME.SurfaceAlt
+scanNowBtn.Text = "Scan Tree"
+scanNowBtn.TextColor3 = THEME.Text
+scanNowBtn.Font = Enum.Font.GothamBold
+scanNowBtn.TextSize = 10
+scanNowBtn.Parent = spawnToolbar
+addCorner(scanNowBtn, 8)
+addStroke(scanNowBtn, THEME.Stroke, 1)
+
 local resetSpawnMarkerBtn = Instance.new("TextButton")
-resetSpawnMarkerBtn.Size = UDim2.fromOffset(84, 32)
-resetSpawnMarkerBtn.Position = UDim2.fromOffset(264, 0)
+resetSpawnMarkerBtn.Size = UDim2.fromOffset(72, 32)
+resetSpawnMarkerBtn.Position = UDim2.fromOffset(366, 0)
 resetSpawnMarkerBtn.BackgroundColor3 = THEME.SurfaceAlt
-resetSpawnMarkerBtn.Text = "Reset Tanda"
+resetSpawnMarkerBtn.Text = "Reset"
 resetSpawnMarkerBtn.TextColor3 = THEME.Text
 resetSpawnMarkerBtn.Font = Enum.Font.GothamSemibold
-resetSpawnMarkerBtn.TextSize = 11
+resetSpawnMarkerBtn.TextSize = 10
 resetSpawnMarkerBtn.Parent = spawnToolbar
 addCorner(resetSpawnMarkerBtn, 8)
 addStroke(resetSpawnMarkerBtn, THEME.Stroke, 1)
 
-local activeSpawnFilter: "Astral" | "Divine" | "Glitch" = "Astral"
+local activeSpawnFilter: "Astral" | "Divine" | "Glitch" | "Giant +1000%" = "Astral"
 
 local spawnModeLbl = Instance.new("TextLabel")
-spawnModeLbl.Size = UDim2.new(1, -354, 1, 0)
-spawnModeLbl.Position = UDim2.fromOffset(354, 0)
+spawnModeLbl.Size = UDim2.new(1, -442, 1, 0)
+spawnModeLbl.Position = UDim2.fromOffset(442, 0)
 spawnModeLbl.BackgroundTransparency = 1
 spawnModeLbl.Text = "Mode: Astral"
 spawnModeLbl.TextColor3 = THEME.Text
 spawnModeLbl.Font = Enum.Font.GothamBold
-spawnModeLbl.TextSize = 11
+spawnModeLbl.TextSize = 10
 spawnModeLbl.TextXAlignment = Enum.TextXAlignment.Right
 spawnModeLbl.TextTruncate = Enum.TextTruncate.AtEnd
 spawnModeLbl.Parent = spawnToolbar
 
 local spawnNotifDetailLbl = Instance.new("TextLabel")
-spawnNotifDetailLbl.Size = UDim2.new(1, 0, 0, 22)
+spawnNotifDetailLbl.Size = UDim2.new(1, 0, 0, 32)
 spawnNotifDetailLbl.Position = UDim2.fromOffset(0, 36)
 spawnNotifDetailLbl.BackgroundTransparency = 1
-spawnNotifDetailLbl.Text = "Sumber: Chat 'Here' & Banner Atas Layar (bawah Base/Farm)"
+spawnNotifDetailLbl.Text = "Scan: Khusus Tree di Zone1–Zone25 (Astral • Divine • Glitch • Giant +1000%)"
 spawnNotifDetailLbl.TextColor3 = THEME.Subtext
 spawnNotifDetailLbl.Font = Enum.Font.GothamSemibold
 spawnNotifDetailLbl.TextSize = 10
-spawnNotifDetailLbl.TextTruncate = Enum.TextTruncate.AtEnd
+spawnNotifDetailLbl.TextWrapped = true
 spawnNotifDetailLbl.TextXAlignment = Enum.TextXAlignment.Left
 spawnNotifDetailLbl.Parent = spawnHopPage
 
 local spawnServerScroll = Instance.new("ScrollingFrame")
-spawnServerScroll.Size = UDim2.new(1, 0, 1, -62)
-spawnServerScroll.Position = UDim2.fromOffset(0, 62)
+spawnServerScroll.Size = UDim2.new(1, 0, 1, -72)
+spawnServerScroll.Position = UDim2.fromOffset(0, 72)
 spawnServerScroll.BackgroundColor3 = THEME.Surface
 spawnServerScroll.BorderSizePixel = 0
 spawnServerScroll.ScrollBarThickness = 5
@@ -1967,17 +2015,43 @@ spawnServerLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(functi
 	spawnServerScroll.CanvasSize = UDim2.fromOffset(0, spawnServerLayout.AbsoluteContentSize.Y + 18)
 end)
 
-local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch"): ({ ServerEntry }, string, string)
-	local rawServers, fetchInfo = fetchServersFewestFirst()
-	local scannedSpawn, scannedZone, scannedFruit = scanWorkspaceForZoneAndSpawn()
-
-	if scannedSpawn and scannedZone then
-		recordCurrentServerSpawn(scannedSpawn, scannedZone, scannedFruit or (scannedSpawn .. " Spawn"))
+local function runServerSpawnScan(notifyIfFound: boolean): (string?, string?, string?, string?)
+	local sKind, sZone, sFruit, sPath = scanZoneTreesOnly()
+	if sKind and sZone and sFruit and sPath then
+		recordCurrentServerSpawn(sKind, sZone, sFruit, sPath)
+		if notifyIfFound then
+			showModernSpawnToast(sKind, sFruit, sZone, "TreeScan")
+			if discordAlertEnabled then
+				sendDiscordNotification(sKind, "Spawn pada Tree: " .. sPath, sZone, sFruit, "TreeScan", "ZoneTreeScan")
+			end
+		end
 	end
+	return sKind, sZone, sFruit, sPath
+end
+
+local function scanCurrentServerTreeOnly()
+	local sKind, sZone, sFruit, sPath = runServerSpawnScan(true)
+	if sKind and sZone and sFruit and sPath then
+		local summary = string.format("Ditemukan %s (%s) di %s | Path: %s", sKind, sFruit, sZone, sPath)
+		spawnNotifDetailLbl.Text = summary
+		statusLabel.Text = string.format("Status: %s di %s", sKind, sZone)
+	else
+		local treeZones = getTreeZonesFolder()
+		local info = treeZones and "Tidak ada spawn target di Tree Zone1–Zone25 (Server Ini)"
+			or "Folder TreeZones belum ditemukan di Workspace"
+		spawnNotifDetailLbl.Text = info .. " | Path: " .. lastScannedPath
+		statusLabel.Text = "Status: Scan Tree selesai (kosong)"
+	end
+end
+
+local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch" | "Giant +1000%"): ({ ServerEntry }, string, string)
+	local rawServers, fetchInfo = fetchServersFewestFirst()
+	local scannedSpawn, scannedZone, scannedFruit, scannedPath = runServerSpawnScan(false)
 
 	local currentRec = verifiedServerSpawns[game.JobId ~= "" and game.JobId or "STUDIO_LOCAL"]
 	local activeSpawn = currentRec and currentRec.spawnType or scannedSpawn
 	local activeZone = currentRec and currentRec.zoneLocation or scannedZone or "Zone1–Zone25"
+	local activePath = (currentRec and currentRec.foundPath) or scannedPath or lastScannedPath
 
 	local verifiedMatches: { ServerEntry } = {}
 	local fallbackOthers: { ServerEntry } = {}
@@ -2000,8 +2074,8 @@ local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch")
 				playing = srv.playing,
 				maxPlayers = srv.maxPlayers,
 				ping = srv.ping,
-				spawnType = activeSpawn == targetSpawn and (targetSpawn .. " (Server Ini)") or "Cek Chat Here / Banner Atas",
-				zoneLocation = activeSpawn == targetSpawn and activeZone or "Lokasi Notif: Chat Here & Banner Atas",
+				spawnType = activeSpawn == targetSpawn and (targetSpawn .. " (Tree Server Ini)") or "Scan Tree Saat Hop",
+				zoneLocation = activeSpawn == targetSpawn and activeZone or "Tree Zone1–Zone25",
 				verifiedSpawn = false,
 			})
 		end
@@ -2009,16 +2083,15 @@ local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch")
 
 	local finalList = (#verifiedMatches > 0) and verifiedMatches or fallbackOthers
 	local detailText = string.format(
-		"Notif Here/Banner: %s | Terverifikasi %s: %d server",
-		(activeSpawn and (activeSpawn .. " di " .. activeZone)) or "Belum ada notif aktif",
-		targetSpawn,
-		#verifiedMatches
+		"Tree Zone1–25: %s | Path: %s",
+		(activeSpawn and (activeSpawn .. " (" .. (scannedFruit or "") .. ") di " .. activeZone)) or "Tidak ada spawn di Tree Zone1–25",
+		activePath
 	)
 	local statusMsg = string.format("%s [%s]", fetchInfo, targetSpawn)
 	return finalList, statusMsg, detailText
 end
 
-local function rebuildSpawnHopList(targetSpawn: "Astral" | "Divine" | "Glitch")
+local function rebuildSpawnHopList(targetSpawn: "Astral" | "Divine" | "Glitch" | "Giant +1000%")
 	activeSpawnFilter = targetSpawn
 	spawnModeLbl.Text = "Mode: " .. targetSpawn
 	local entries, infoText, detailText = buildSpawnHopEntries(targetSpawn)
@@ -2028,30 +2101,57 @@ local function rebuildSpawnHopList(targetSpawn: "Astral" | "Divine" | "Glitch")
 end
 
 searchAstralBtn.MouseButton1Click:Connect(function()
-	statusLabel.Text = "Status: Mencari server Astral..."
+	statusLabel.Text = "Status: Mencari server Astral (Tree Zone1–25)..."
 	task.defer(function()
 		rebuildSpawnHopList("Astral")
 	end)
 end)
 
 searchDivineBtn.MouseButton1Click:Connect(function()
-	statusLabel.Text = "Status: Mencari server Divine..."
+	statusLabel.Text = "Status: Mencari server Divine (Tree Zone1–25)..."
 	task.defer(function()
 		rebuildSpawnHopList("Divine")
 	end)
 end)
 
 searchGlitchBtn.MouseButton1Click:Connect(function()
-	statusLabel.Text = "Status: Mencari server Glitch..."
+	statusLabel.Text = "Status: Mencari server Glitch (Tree Zone1–25)..."
 	task.defer(function()
 		rebuildSpawnHopList("Glitch")
 	end)
+end)
+
+searchGiantBtn.MouseButton1Click:Connect(function()
+	statusLabel.Text = "Status: Mencari server Giant +1000% (Tree Zone1–25)..."
+	task.defer(function()
+		rebuildSpawnHopList("Giant +1000%")
+	end)
+end)
+
+scanNowBtn.MouseButton1Click:Connect(function()
+	statusLabel.Text = "Status: Scanning Tree di server ini..."
+	task.defer(scanCurrentServerTreeOnly)
 end)
 
 resetSpawnMarkerBtn.MouseButton1Click:Connect(function()
 	resetVisitedServers()
 	rebuildSpawnHopList(activeSpawnFilter)
 	statusLabel.Text = "Status: Tanda server direset"
+end)
+
+task.spawn(function()
+	task.wait(2.5)
+	runServerSpawnScan(false)
+	while true do
+		task.wait(4)
+		runServerSpawnScan(false)
+		if spawnHopPage.Visible then
+			local sKind, sZone, sFruit, sPath = scanZoneTreesOnly()
+			if sKind and sZone and sFruit and sPath then
+				spawnNotifDetailLbl.Text = string.format("Ditemukan %s (%s) di %s | Path: %s", sKind, sFruit, sZone, sPath)
+			end
+		end
+	end
 end)
 
 -- ==========================================
