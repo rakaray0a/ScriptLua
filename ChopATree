@@ -17,7 +17,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 -- ==========================================
 -- GUARD ANTI-TIMPA JIKA DI-EXECUTE ULANG
 -- ==========================================
-local SINGLETON_ATTR = "ModernZoneHubActive_v10"
+local SINGLETON_ATTR = "ModernZoneHubActive_v11"
 local existingGui = playerGui:FindFirstChild("ModernZoneHubGui")
 if existingGui and existingGui:GetAttribute(SINGLETON_ATTR) == true then
 	local existingMain = existingGui:FindFirstChild("MainFrame")
@@ -88,9 +88,9 @@ local ZONE_1_TO_25_LOOKUP: { [number]: { rawKey: string, customName: string, sho
 	[20] = { rawKey = "Zone20", customName = "Ember Wastes", shortLabel = "Zone20 Ember Wastes" },
 	[21] = { rawKey = "Zone21", customName = "Frozen Throne", shortLabel = "Zone21 Frozen Throne" },
 	[22] = { rawKey = "Zone22", customName = "Cosmic Gate", shortLabel = "Zone22 Cosmic Gate" },
-	[23] = { rawKey = "Zone23", customName = "Zone23", shortLabel = "Zone23 Steam Factory" },
-	[24] = { rawKey = "Zone24", customName = "Zone24", shortLabel = "Zone24 Neon City" },
-	[25] = { rawKey = "Zone25", customName = "Zone25", shortLabel = "Zone25 Mecha Fortress" },
+	[23] = { rawKey = "Zone23", customName = "Zone23", shortLabel = "Zone23" },
+	[24] = { rawKey = "Zone24", customName = "Zone24", shortLabel = "Zone24" },
+	[25] = { rawKey = "Zone25", customName = "Zone25", shortLabel = "Zone25" },
 })
 
 local LOCKED_HOME_PATH_SEGMENTS = table.freeze({ "Plots", "Plot2", "Plate" })
@@ -209,7 +209,7 @@ if game.JobId ~= "" then
 end
 
 type VerifiedSpawnRecord = {
-	spawnType: string, -- "Astral" | "Divine" | "Glitch"
+	spawnType: string,
 	zoneLocation: string,
 	fruitName: string,
 	updatedAt: string,
@@ -343,7 +343,6 @@ local function detectZoneLocationFromText(cleanMsg: string): string?
 end
 
 local function extractFruitName(cleanMsg: string, spawnKind: string): string
-	-- Pola umum pada banner atas layar: "A [Rarity] [Fruit] appeared in the [Zone]!"
 	local appearedFruit = string.match(cleanMsg, "A%s+[%a%s]-(" .. spawnKind .. "[%w%s%-]-)%s+appeared")
 	if appearedFruit and appearedFruit ~= "" then
 		return string.match(appearedFruit, "^%s*(.-)%s*$") or appearedFruit
@@ -436,12 +435,40 @@ local function scanWorkspaceForZoneAndSpawn(): (string?, string?, string?)
 end
 
 -- ==========================================
--- FITUR DISCORD ALERT ("A Astral", "A Divine", "A Glitch" + TOOK + @everyone)
+-- FITUR DISCORD ALERT (KHUSUS CHAT "Here" & BANNER ATAS LAYAR)
 -- ==========================================
 local DEFAULT_DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1582638182703439944/ghVzs3IA_XwfyjVcJSIM0539P15LnP0i9Ja5goZ3pz3PNTlJXXLVstNuIorr3qbG1dpt"
 local discordAlertEnabled = true
 local discordWebhookUrl = DEFAULT_DISCORD_WEBHOOK_URL
 local recentChatDedupe: { [string]: number } = {}
+
+local function isExcludedChatOrPath(instOrChannel: Instance?): boolean
+	if not instOrChannel then
+		return false
+	end
+	local lowerFull = string.lower(instOrChannel:GetFullName())
+	if string.find(lowerFull, "friends", 1, true) or string.find(lowerFull, "pets", 1, true) then
+		return true
+	end
+	return false
+end
+
+local function isTopBannerGuiObject(guiObj: GuiObject): boolean
+	-- Banner notif di video muncul di bagian atas layar (sekitar y 0..220 px)
+	local pos = guiObj.AbsolutePosition
+	if pos.Y >= 0 and pos.Y <= 230 then
+		return true
+	end
+	local lowerPath = string.lower(guiObj:GetFullName())
+	if string.find(lowerPath, "notif", 1, true)
+		or string.find(lowerPath, "banner", 1, true)
+		or string.find(lowerPath, "announce", 1, true)
+		or string.find(lowerPath, "top", 1, true)
+	then
+		return true
+	end
+	return false
+end
 
 local function getSpawnStyle(spawnKind: string): (string, number)
 	if spawnKind == "Astral" then
@@ -473,7 +500,8 @@ local function sendDiscordNotification(
 	cleanMsg: string,
 	zoneLocation: string,
 	fruitName: string,
-	takerName: string
+	takerName: string,
+	sourceLabel: string
 )
 	if not discordAlertEnabled or discordWebhookUrl == "" then
 		return
@@ -500,8 +528,8 @@ local function sendDiscordNotification(
 					{ name = "🙋 Player Took", value = takerName, inline = true },
 					{ name = "🕒 Waktu", value = tostring(now), inline = true },
 					{ name = "🍓 Fruit", value = fruitName, inline = true },
-					{ name = "🌐 JobId", value = game.JobId ~= "" and game.JobId or "Studio", inline = true },
-					{ name = "💬 Notif / Chat", value = string.sub(cleanMsg, 1, 900), inline = false },
+					{ name = "📍 Sumber", value = sourceLabel, inline = true },
+					{ name = "💬 Notif / Chat Here", value = string.sub(cleanMsg, 1, 900), inline = false },
 				},
 			},
 		},
@@ -512,7 +540,7 @@ local function sendDiscordNotification(
 	end)
 end
 
-local function handleSpawnOrChatText(rawText: string, senderName: string?)
+local function handleHereOrBannerText(rawText: string, senderName: string?, sourceLabel: string)
 	if not discordAlertEnabled then
 		return
 	end
@@ -522,9 +550,9 @@ local function handleSpawnOrChatText(rawText: string, senderName: string?)
 		return
 	end
 
-	local hasAstral = string.find(cleanMsg, "A Astral", 1, true) ~= nil or string.find(string.lower(cleanMsg), "astral", 1, true) ~= nil
-	local hasDivine = string.find(cleanMsg, "A Divine", 1, true) ~= nil or string.find(string.lower(cleanMsg), "divine", 1, true) ~= nil
-	local hasGlitch = string.find(cleanMsg, "A Glitch", 1, true) ~= nil or string.find(string.lower(cleanMsg), "glitch", 1, true) ~= nil
+	local hasAstral = string.find(cleanMsg, "A Astral", 1, true) ~= nil
+	local hasDivine = string.find(cleanMsg, "A Divine", 1, true) ~= nil
+	local hasGlitch = string.find(cleanMsg, "A Glitch", 1, true) ~= nil
 
 	if not hasAstral and not hasDivine and not hasGlitch then
 		return
@@ -543,13 +571,18 @@ local function handleSpawnOrChatText(rawText: string, senderName: string?)
 	local takerName = extractTakerName(cleanMsg, senderName)
 
 	recordCurrentServerSpawn(primaryKind, zoneLocation, fruitName)
-	sendDiscordNotification(primaryKind, cleanMsg, zoneLocation, fruitName, takerName)
+	sendDiscordNotification(primaryKind, cleanMsg, zoneLocation, fruitName, takerName, sourceLabel)
 end
 
 if TextChatService.MessageReceived then
 	TextChatService.MessageReceived:Connect(function(textChatMessage: TextChatMessage)
+		local channel = textChatMessage.TextChannel
+		if isExcludedChatOrPath(channel) then
+			return
+		end
 		local srcName = textChatMessage.TextSource and textChatMessage.TextSource.Name or nil
-		handleSpawnOrChatText(textChatMessage.Text or "", srcName)
+		local chName = channel and channel.Name or "Here"
+		handleHereOrBannerText(textChatMessage.Text or "", srcName, "Chat:" .. chName)
 	end)
 end
 
@@ -559,33 +592,47 @@ if chatEvents then
 	if onMessageDone and onMessageDone:IsA("RemoteEvent") then
 		onMessageDone.OnClientEvent:Connect(function(msgData: any)
 			if type(msgData) == "table" and type(msgData.Message) == "string" then
+				local chName = type(msgData.OriginalChannel) == "string" and msgData.OriginalChannel or ""
+				local lowerCh = string.lower(chName)
+				if string.find(lowerCh, "friends", 1, true) or string.find(lowerCh, "pets", 1, true) then
+					return
+				end
 				local fromSpeaker = type(msgData.FromSpeaker) == "string" and msgData.FromSpeaker or nil
-				handleSpawnOrChatText(msgData.Message, fromSpeaker)
+				handleHereOrBannerText(msgData.Message, fromSpeaker, "Chat:Here")
 			end
 		end)
 	end
 end
 
--- Pantau banner notifikasi muncul di bagian atas layar (seperti video: "A ... appeared in the ...")
+-- Pantau chat "Here" & banner notifikasi bagian atas layar (mengabaikan Friends & Pets)
 task.spawn(function()
-	local seenBannerTexts: { [string]: number } = {}
+	local seenTexts: { [string]: number } = {}
 	while true do
 		task.wait(0.45)
 		if not discordAlertEnabled then
 			continue
 		end
+
 		for _, guiRoot in ipairs(playerGui:GetChildren()) do
-			if guiRoot.Name == "ModernZoneHubGui" then
+			if guiRoot.Name == "ModernZoneHubGui" or isExcludedChatOrPath(guiRoot) then
 				continue
 			end
+
 			for _, desc in ipairs(guiRoot:GetDescendants()) do
+				if isExcludedChatOrPath(desc) then
+					continue
+				end
 				if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and (desc :: GuiObject).Visible and desc.Text ~= "" then
 					local clean = stripRichText(desc.Text)
-					if string.find(string.lower(clean), "appeared", 1, true) then
+					local hasTarget = string.find(clean, "A Astral", 1, true) ~= nil
+						or string.find(clean, "A Divine", 1, true) ~= nil
+						or string.find(clean, "A Glitch", 1, true) ~= nil
+
+					if hasTarget and isTopBannerGuiObject(desc :: GuiObject) then
 						local nowClock = os.clock()
-						if not seenBannerTexts[clean] or (nowClock - seenBannerTexts[clean]) > 5 then
-							seenBannerTexts[clean] = nowClock
-							handleSpawnOrChatText(clean, nil)
+						if not seenTexts[clean] or (nowClock - seenTexts[clean]) > 5 then
+							seenTexts[clean] = nowClock
+							handleHereOrBannerText(clean, nil, "TopBanner/Here")
 						end
 					end
 				end
@@ -1611,7 +1658,7 @@ local function populateServerScroll(targetScroll: ScrollingFrame, servers: { Ser
 			spawnTag.Position = UDim2.fromOffset(10, 39)
 			spawnTag.BackgroundTransparency = 1
 			local sType = srv.spawnType or "Belum Terdeteksi"
-			local zLoc = srv.zoneLocation or "Top Banner / Zone1–Zone25"
+			local zLoc = srv.zoneLocation or "Chat Here / Top Banner"
 			spawnTag.Text = string.format("Spawn: %s  |  Lokasi: %s", sType, zLoc)
 			spawnTag.TextColor3 = srv.verifiedSpawn and THEME.Success or THEME.Subtext
 			spawnTag.Font = Enum.Font.GothamSemibold
@@ -1663,7 +1710,7 @@ resetMarkerBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- TAB 4: DISCORD ALERT (ASTRAL, DIVINE & GLITCH + @everyone)
+-- TAB 4: DISCORD ALERT (LOCKED)
 -- ==========================================
 createTabButton("DiscordAlert", "Discord Alert", 4)
 local discordPage = createTabPage("DiscordAlert")
@@ -1690,7 +1737,7 @@ local dcDesc = Instance.new("TextLabel")
 dcDesc.Size = UDim2.new(1, -24, 0, 44)
 dcDesc.Position = UDim2.fromOffset(14, 38)
 dcDesc.BackgroundTransparency = 1
-dcDesc.Text = "Format: [Spawn] Spawn Di Zone[berapa][nama zone] [username_player] @everyone. Memantau chat & banner notifikasi atas layar."
+dcDesc.Text = "Format: [Spawn] Spawn Di Zone[berapa][nama zone] [username_player] @everyone. Memantau chat Here & banner atas layar."
 dcDesc.TextColor3 = THEME.Subtext
 dcDesc.Font = Enum.Font.Gotham
 dcDesc.TextSize = 11
@@ -1753,7 +1800,7 @@ local dcInfoLbl = Instance.new("TextLabel")
 dcInfoLbl.Size = UDim2.new(1, -28, 0, 56)
 dcInfoLbl.Position = UDim2.fromOffset(14, 218)
 dcInfoLbl.BackgroundTransparency = 1
-dcInfoLbl.Text = "Status Webhook: Aktif (Astral • Divine • Glitch)"
+dcInfoLbl.Text = "Status Webhook: Aktif (Chat Here & Banner Atas Layar)"
 dcInfoLbl.TextColor3 = THEME.Success
 dcInfoLbl.Font = Enum.Font.GothamSemibold
 dcInfoLbl.TextSize = 11
@@ -1783,7 +1830,7 @@ end)
 saveWebhookBtn.MouseButton1Click:Connect(function()
 	discordWebhookUrl = string.match(webhookBox.Text, "^%s*(.-)%s*$") or ""
 	if discordWebhookUrl ~= "" then
-		dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif (Astral • Divine • Glitch)"
+		dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif (Chat Here & Banner)"
 		dcInfoLbl.TextColor3 = THEME.Success
 		statusLabel.Text = "Status: Webhook Discord disimpan"
 	else
@@ -1805,14 +1852,15 @@ testWebhookBtn.MouseButton1Click:Connect(function()
 		"A Glitch Fruit appeared in the Zone11 Dragon Volcano!",
 		"Zone11 Dragon Volcano",
 		"Glitch Fruit",
-		player.Name
+		player.Name,
+		"Test:ChatHere"
 	)
 	dcInfoLbl.Text = "Status Webhook: Mengirim notifikasi uji coba..."
 	dcInfoLbl.TextColor3 = THEME.Success
 end)
 
 -- ==========================================
--- TAB 5: ASTRAL / DIVINE / GLITCH HOP + DETAIL LOKASI NOTIF
+-- TAB 5: ASTRAL / DIVINE / GLITCH HOP (LOCKED)
 -- ==========================================
 createTabButton("SpawnHop", "Astral/Divine Hop", 5)
 local spawnHopPage = createTabPage("SpawnHop")
@@ -1848,7 +1896,6 @@ searchGlitchBtn.Size = UDim2.fromOffset(82, 32)
 searchGlitchBtn.Position = UDim2.fromOffset(176, 0)
 searchGlitchBtn.BackgroundColor3 = THEME.Cyan
 searchGlitchBtn.Text = "Cari Glitch"
-searchDivineBtn.TextColor3 = THEME.Bg
 searchGlitchBtn.TextColor3 = THEME.Bg
 searchGlitchBtn.Font = Enum.Font.GothamBold
 searchGlitchBtn.TextSize = 11
@@ -1885,7 +1932,7 @@ local spawnNotifDetailLbl = Instance.new("TextLabel")
 spawnNotifDetailLbl.Size = UDim2.new(1, 0, 0, 22)
 spawnNotifDetailLbl.Position = UDim2.fromOffset(0, 36)
 spawnNotifDetailLbl.BackgroundTransparency = 1
-spawnNotifDetailLbl.Text = "Info Notif: Muncul di Atas Layar (bawah Base/Farm) • Memindai server terverifikasi"
+spawnNotifDetailLbl.Text = "Sumber: Chat 'Here' & Banner Atas Layar (bawah Base/Farm)"
 spawnNotifDetailLbl.TextColor3 = THEME.Subtext
 spawnNotifDetailLbl.Font = Enum.Font.GothamSemibold
 spawnNotifDetailLbl.TextSize = 10
@@ -1932,7 +1979,6 @@ local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch")
 	local activeSpawn = currentRec and currentRec.spawnType or scannedSpawn
 	local activeZone = currentRec and currentRec.zoneLocation or scannedZone or "Zone1–Zone25"
 
-	-- Prioritaskan server yang sudah terverifikasi sedang spawn targetSpawn; jika belum ada yang terverifikasi untuk targetSpawn, tampilkan server publik yang tersedia
 	local verifiedMatches: { ServerEntry } = {}
 	local fallbackOthers: { ServerEntry } = {}
 
@@ -1954,8 +2000,8 @@ local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch")
 				playing = srv.playing,
 				maxPlayers = srv.maxPlayers,
 				ping = srv.ping,
-				spawnType = activeSpawn == targetSpawn and (targetSpawn .. " (Server Ini)") or "Cek Notif Atas Layar",
-				zoneLocation = activeSpawn == targetSpawn and activeZone or "Lokasi Notif: Atas Layar (Zone1–Zone25)",
+				spawnType = activeSpawn == targetSpawn and (targetSpawn .. " (Server Ini)") or "Cek Chat Here / Banner Atas",
+				zoneLocation = activeSpawn == targetSpawn and activeZone or "Lokasi Notif: Chat Here & Banner Atas",
 				verifiedSpawn = false,
 			})
 		end
@@ -1963,7 +2009,7 @@ local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch")
 
 	local finalList = (#verifiedMatches > 0) and verifiedMatches or fallbackOthers
 	local detailText = string.format(
-		"Notif Atas Layar: %s | Terverifikasi %s: %d server",
+		"Notif Here/Banner: %s | Terverifikasi %s: %d server",
 		(activeSpawn and (activeSpawn .. " di " .. activeZone)) or "Belum ada notif aktif",
 		targetSpawn,
 		#verifiedMatches
