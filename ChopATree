@@ -9,6 +9,7 @@ local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextChatService = game:GetService("TextChatService")
 local VirtualUser = game:GetService("VirtualUser")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -16,7 +17,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 -- ==========================================
 -- GUARD ANTI-TIMPA JIKA DI-EXECUTE ULANG
 -- ==========================================
-local SINGLETON_ATTR = "ModernZoneHubActive_v3"
+local SINGLETON_ATTR = "ModernZoneHubActive_v8"
 local existingGui = playerGui:FindFirstChild("ModernZoneHubGui")
 if existingGui and existingGui:GetAttribute(SINGLETON_ATTR) == true then
 	local existingMain = existingGui:FindFirstChild("MainFrame")
@@ -87,9 +88,9 @@ local ZONE_1_TO_25_LOOKUP: { [number]: { rawKey: string, label: string } } = tab
 	[20] = { rawKey = "Zone20", label = "Zone20 (Ember Wastes)" },
 	[21] = { rawKey = "Zone21", label = "Zone21 (Frozen Throne)" },
 	[22] = { rawKey = "Zone22", label = "Zone22 (Cosmic Gate)" },
-	[23] = { rawKey = "Zone23", label = "Zone23 (Steam Factory)" },
-	[24] = { rawKey = "Zone24", label = "Zone24 (Neon City)" },
-	[25] = { rawKey = "Zone25", label = "Zone25 (Mecha Fortress)" },
+	[23] = { rawKey = "Zone23", label = "Zone23" },
+	[24] = { rawKey = "Zone24", label = "Zone24" },
+	[25] = { rawKey = "Zone25", label = "Zone25" },
 })
 
 local LOCKED_HOME_PATH_SEGMENTS = table.freeze({ "Plots", "Plot2", "Plate" })
@@ -302,6 +303,12 @@ end
 local detectedServerSpawnType: string? = nil
 local detectedServerZoneLocation: string? = nil
 
+local function stripRichText(rawText: string): string
+	local cleaned = string.gsub(rawText, "<[^>]+>", "")
+	cleaned = string.gsub(cleaned, "%s+", " ")
+	return string.match(cleaned, "^%s*(.-)%s*$") or cleaned
+end
+
 local function detectZoneLocationFromText(cleanMsg: string): string?
 	local zNumStr = string.match(string.lower(cleanMsg), "zone%s*(%d+)")
 	if zNumStr then
@@ -381,17 +388,11 @@ local function scanWorkspaceForZoneAndSpawn(): (string?, string?)
 end
 
 -- ==========================================
--- FITUR DISCORD ALERT ("A Astral" & "A Divine" + ZONE1-25 + WAKTU + TOOK)
+-- FITUR DISCORD ALERT (LOCKED)
 -- ==========================================
 local discordAlertEnabled = true
 local discordWebhookUrl = ""
 local recentChatDedupe: { [string]: number } = {}
-
-local function stripRichText(rawText: string): string
-	local cleaned = string.gsub(rawText, "<[^>]+>", "")
-	cleaned = string.gsub(cleaned, "%s+", " ")
-	return string.match(cleaned, "^%s*(.-)%s*$") or cleaned
-end
 
 local function extractTakerName(cleanMsg: string, senderName: string?): string
 	local tookMatch = string.match(cleanMsg, "^([%w_%-%.]+)%s+took%s+")
@@ -504,6 +505,133 @@ if chatEvents then
 end
 
 -- ==========================================
+-- FITUR AUTO TAP TRAINING (TARGET: PlayerGui.TrainPops, DEFAULT ON, < x50)
+-- ==========================================
+local autoTapEnabled = true
+local MAX_AUTO_TAP_MULTIPLIER = 50
+local lastAutoTapLabel = "Menunggu TrainPops (< x50)"
+local lastDetectedPath = "PlayerGui.TrainPops"
+
+local function parseMultiplierUnder50(text: string): number?
+	local cleaned = stripRichText(text)
+	local numStr = string.match(string.lower(cleaned), "^%s*x%s*([%d%.]+)%s*$")
+		or string.match(string.lower(cleaned), "x%s*([%d%.]+)")
+	if not numStr then
+		return nil
+	end
+	local val = tonumber(numStr)
+	if not val then
+		return nil
+	end
+	if val >= MAX_AUTO_TAP_MULTIPLIER then
+		return nil
+	end
+	return val
+end
+
+local function findNearestGuiButton(root: Instance, centerPos: Vector2): GuiButton?
+	local bestBtn: GuiButton? = nil
+	local bestDist = math.huge
+	for _, desc in ipairs(root:GetDescendants()) do
+		if desc:IsA("GuiButton") and desc.Visible then
+			local mid = desc.AbsolutePosition + (desc.AbsoluteSize * 0.5)
+			local dist = (mid - centerPos).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				bestBtn = desc
+			end
+		end
+	end
+	return bestBtn
+end
+
+local function triggerGuiClick(btn: GuiButton?, pos: Vector2)
+	if btn and btn:IsA("GuiButton") then
+		pcall(function()
+			for _, conn in ipairs(getconnections and getconnections(btn.MouseButton1Click) or {}) do
+				conn:Fire()
+			end
+		end)
+		pcall(function()
+			for _, conn in ipairs(getconnections and getconnections(btn.MouseButton1Down) or {}) do
+				conn:Fire()
+			end
+		end)
+		pcall(function()
+			for _, conn in ipairs(getconnections and getconnections(btn.Activated) or {}) do
+				conn:Fire()
+			end
+		end)
+	end
+
+	if pos.X > 0 and pos.Y > 0 then
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+		end)
+	end
+end
+
+local function scanTrainPopsRoot(trainPopsRoot: Instance): boolean
+	for _, desc in ipairs(trainPopsRoot:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local guiObj = desc :: GuiObject
+			if guiObj.Visible and desc.Text ~= "" then
+				local mult = parseMultiplierUnder50(desc.Text)
+				if mult ~= nil then
+					local centerPos = guiObj.AbsolutePosition + (guiObj.AbsoluteSize * 0.5)
+					local targetBtn: GuiButton? = nil
+					if desc:IsA("GuiButton") then
+						targetBtn = desc
+					else
+						local parentGui = desc:FindFirstAncestorWhichIsA("GuiObject") or trainPopsRoot
+						targetBtn = findNearestGuiButton(parentGui, centerPos)
+					end
+
+					if targetBtn then
+						centerPos = targetBtn.AbsolutePosition + (targetBtn.AbsoluteSize * 0.5)
+					end
+
+					triggerGuiClick(targetBtn, centerPos)
+					lastDetectedPath = desc:GetFullName()
+					lastAutoTapLabel = string.format("Tap x%s (TrainPops)", tostring(mult))
+					return true
+				end
+			end
+		end
+	end
+
+	-- Fallback: jika di dalam TrainPops ada GuiButton terlihat tanpa label teks multiplier
+	for _, desc in ipairs(trainPopsRoot:GetDescendants()) do
+		if desc:IsA("GuiButton") and desc.Visible then
+			local centerPos = desc.AbsolutePosition + (desc.AbsoluteSize * 0.5)
+			if centerPos.X > 0 and centerPos.Y > 0 then
+				triggerGuiClick(desc, centerPos)
+				lastDetectedPath = desc:GetFullName()
+				lastAutoTapLabel = "Tap tombol TrainPops"
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.12)
+		if not autoTapEnabled then
+			continue
+		end
+
+		local trainPops = playerGui:FindFirstChild("TrainPops")
+		if trainPops then
+			scanTrainPopsRoot(trainPops)
+		end
+	end
+end)
+
+-- ==========================================
 -- PEMBUATAN UI MODERN (PALING DEPAN / TOPMOST)
 -- ==========================================
 if existingGui then
@@ -576,8 +704,8 @@ addStroke(miniIcon, THEME.Accent, 1.5)
 -- Window utama (bisa digeser, di-resize & selalu paling depan)
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.fromOffset(660, 470)
-mainFrame.Position = UDim2.new(0.5, -330, 0.5, -235)
+mainFrame.Size = UDim2.fromOffset(660, 490)
+mainFrame.Position = UDim2.new(0.5, -330, 0.5, -245)
 mainFrame.BackgroundColor3 = THEME.Bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -1412,7 +1540,7 @@ resetMarkerBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- TAB 4: DISCORD ALERT ("A Astral" & "A Divine" + ZONE1-25 + WAKTU + TOOK)
+-- TAB 4: DISCORD ALERT (LOCKED)
 -- ==========================================
 createTabButton("DiscordAlert", "Discord Alert", 4)
 local discordPage = createTabPage("DiscordAlert")
@@ -1560,7 +1688,7 @@ testWebhookBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- TAB 5: ASTRAL / DIVINE SERVER HOP (TERPISAH + LOKASI ZONE)
+-- TAB 5: ASTRAL / DIVINE SERVER HOP (LOCKED)
 -- ==========================================
 createTabButton("SpawnHop", "Astral/Divine Hop", 5)
 local spawnHopPage = createTabPage("SpawnHop")
@@ -1695,6 +1823,107 @@ resetSpawnMarkerBtn.MouseButton1Click:Connect(function()
 	resetVisitedServers()
 	rebuildSpawnHopList(activeSpawnFilter)
 	statusLabel.Text = "Status: Tanda server direset"
+end)
+
+-- ==========================================
+-- TAB 6: AUTO TAP TRAINING (TARGET: PlayerGui.TrainPops, < x50)
+-- ==========================================
+createTabButton("AutoTap", "Auto Tap", 6)
+local autoTapPage = createTabPage("AutoTap")
+
+local autoTapCard = Instance.new("Frame")
+autoTapCard.Size = UDim2.new(1, 0, 0, 235)
+autoTapCard.BackgroundColor3 = THEME.Surface
+autoTapCard.Parent = autoTapPage
+addCorner(autoTapCard, 10)
+addStroke(autoTapCard, THEME.Stroke, 1)
+
+local tapTitle = Instance.new("TextLabel")
+tapTitle.Size = UDim2.new(1, -24, 0, 28)
+tapTitle.Position = UDim2.fromOffset(14, 12)
+tapTitle.BackgroundTransparency = 1
+tapTitle.Text = "Auto Tap Training (PlayerGui.TrainPops < x50)"
+tapTitle.TextColor3 = THEME.Text
+tapTitle.Font = Enum.Font.GothamBold
+tapTitle.TextSize = 15
+tapTitle.TextXAlignment = Enum.TextXAlignment.Left
+tapTitle.Parent = autoTapCard
+
+local tapDesc = Instance.new("TextLabel")
+tapDesc.Size = UDim2.new(1, -24, 0, 50)
+tapDesc.Position = UDim2.fromOffset(14, 42)
+tapDesc.BackgroundTransparency = 1
+tapDesc.Text = "Auto tap/click pada PlayerGui.TrainPops untuk multiplier di bawah x50 (x1, x1.6, x2.1, x5, dll.). Multiplier x50 ke atas diabaikan. Default: ON."
+tapDesc.TextColor3 = THEME.Subtext
+tapDesc.Font = Enum.Font.Gotham
+tapDesc.TextSize = 11
+tapDesc.TextWrapped = true
+tapDesc.TextXAlignment = Enum.TextXAlignment.Left
+tapDesc.TextYAlignment = Enum.TextYAlignment.Top
+tapDesc.Parent = autoTapCard
+
+local tapToggleBtn = Instance.new("TextButton")
+tapToggleBtn.Size = UDim2.fromOffset(165, 38)
+tapToggleBtn.Position = UDim2.fromOffset(14, 100)
+tapToggleBtn.BackgroundColor3 = THEME.Success
+tapToggleBtn.Text = "Auto Tap: ON"
+tapToggleBtn.TextColor3 = THEME.Bg
+tapToggleBtn.Font = Enum.Font.GothamBold
+tapToggleBtn.TextSize = 13
+tapToggleBtn.Parent = autoTapCard
+addCorner(tapToggleBtn, 8)
+
+local tapLastInfoLbl = Instance.new("TextLabel")
+tapLastInfoLbl.Size = UDim2.new(1, -28, 0, 22)
+tapLastInfoLbl.Position = UDim2.fromOffset(14, 146)
+tapLastInfoLbl.BackgroundTransparency = 1
+tapLastInfoLbl.Text = "Aktivitas: " .. lastAutoTapLabel
+tapLastInfoLbl.TextColor3 = THEME.Text
+tapLastInfoLbl.Font = Enum.Font.GothamSemibold
+tapLastInfoLbl.TextSize = 11
+tapLastInfoLbl.TextTruncate = Enum.TextTruncate.AtEnd
+tapLastInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+tapLastInfoLbl.Parent = autoTapCard
+
+local tapPathLbl = Instance.new("TextLabel")
+tapPathLbl.Size = UDim2.new(1, -28, 0, 48)
+tapPathLbl.Position = UDim2.fromOffset(14, 170)
+tapPathLbl.BackgroundTransparency = 1
+tapPathLbl.Text = "Lokasi Target: " .. lastDetectedPath
+tapPathLbl.TextColor3 = THEME.Subtext
+tapPathLbl.Font = Enum.Font.Gotham
+tapPathLbl.TextSize = 10
+tapPathLbl.TextWrapped = true
+tapPathLbl.TextXAlignment = Enum.TextXAlignment.Left
+tapPathLbl.TextYAlignment = Enum.TextYAlignment.Top
+tapPathLbl.Parent = autoTapCard
+
+local function refreshAutoTapUi()
+	if autoTapEnabled then
+		tapToggleBtn.BackgroundColor3 = THEME.Success
+		tapToggleBtn.Text = "Auto Tap: ON"
+		tapToggleBtn.TextColor3 = THEME.Bg
+	else
+		tapToggleBtn.BackgroundColor3 = THEME.Danger
+		tapToggleBtn.Text = "Auto Tap: OFF"
+		tapToggleBtn.TextColor3 = THEME.Text
+	end
+end
+
+tapToggleBtn.MouseButton1Click:Connect(function()
+	autoTapEnabled = not autoTapEnabled
+	refreshAutoTapUi()
+	statusLabel.Text = "Status: Auto Tap " .. (autoTapEnabled and "ON (< x50)" or "OFF")
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(0.35)
+		if autoTapPage.Visible then
+			tapLastInfoLbl.Text = "Aktivitas: " .. lastAutoTapLabel
+			tapPathLbl.Text = "Lokasi Target: " .. lastDetectedPath
+		end
+	end
 end)
 
 -- ==========================================
