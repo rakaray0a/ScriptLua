@@ -19,7 +19,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 -- ==========================================
 -- GUARD ANTI-TIMPA JIKA DI-EXECUTE ULANG
 -- ==========================================
-local SINGLETON_ATTR = "ModernZoneHubActive_v17"
+local SINGLETON_ATTR = "ModernZoneHubActive_v18"
 local existingGui = playerGui:FindFirstChild("ModernZoneHubGui")
 if existingGui and existingGui:GetAttribute(SINGLETON_ATTR) == true then
 	local existingMain = existingGui:FindFirstChild("MainFrame")
@@ -34,7 +34,7 @@ if existingGui and existingGui:GetAttribute(SINGLETON_ATTR) == true then
 end
 
 -- ==========================================
--- LOCKED KONFIGURASI ZONE (URUTAN DEFAULT) & HOME
+-- LOCKED KONFIGURASI ZONE (1-25) & PATH TREE
 -- ==========================================
 type ZoneItem = {
 	index: number,
@@ -94,75 +94,6 @@ local ZONE_1_TO_25_LOOKUP: { [number]: { rawKey: string, customName: string, sho
 	[24] = { rawKey = "Zone24", customName = "Zone24", shortLabel = "Zone24" },
 	[25] = { rawKey = "Zone25", customName = "Zone25", shortLabel = "Zone25" },
 })
-
-local LOCKED_HOME_PATH_SEGMENTS = table.freeze({ "Plots", "Plot2", "Plate" })
-
--- ==========================================
--- HELPER TELEPORT & PATH (LOCKED)
--- ==========================================
-local function getCharacterRoot(): BasePart?
-	local char = player.Character or player.CharacterAdded:Wait()
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if hrp and hrp:IsA("BasePart") then
-		return hrp
-	end
-	return char:FindFirstChildWhichIsA("BasePart")
-end
-
-local function findTargetCFrame(instance: Instance?): CFrame?
-	if not instance then
-		return nil
-	end
-	if instance:IsA("BasePart") then
-		return instance.CFrame + Vector3.new(0, (instance.Size.Y * 0.5) + 3.5, 0)
-	elseif instance:IsA("Model") then
-		return instance:GetPivot() + Vector3.new(0, 3.5, 0)
-	elseif instance:IsA("Folder") then
-		local spawnPart = instance:FindFirstChildWhichIsA("BasePart", true)
-		if spawnPart then
-			return spawnPart.CFrame + Vector3.new(0, (spawnPart.Size.Y * 0.5) + 3.5, 0)
-		end
-	end
-	return nil
-end
-
-local function teleportToInstance(target: Instance?, labelText: string, statusLabel: TextLabel?)
-	local hrp = getCharacterRoot()
-	if not hrp then
-		if statusLabel then
-			statusLabel.Text = "Status: Character belum siap"
-		end
-		return
-	end
-
-	local cf = findTargetCFrame(target)
-	if not cf then
-		if statusLabel then
-			statusLabel.Text = "Status: Target '" .. labelText .. "' tidak ditemukan"
-		end
-		return
-	end
-
-	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.AssemblyAngularVelocity = Vector3.zero
-	hrp.CFrame = cf
-
-	if statusLabel then
-		statusLabel.Text = "Status: Teleport ke " .. labelText
-	end
-end
-
-local function getHomeTarget(): Instance?
-	local current: Instance = workspace
-	for _, seg in ipairs(LOCKED_HOME_PATH_SEGMENTS) do
-		local nextInst = current:FindFirstChild(seg)
-		if not nextInst then
-			return nil
-		end
-		current = nextInst
-	end
-	return current
-end
 
 local function getTreeZonesFolder(): Instance?
 	local lobby = workspace:FindFirstChild("Lobby")
@@ -290,6 +221,8 @@ local function matchSpawnKindFromLowerText(lowerText: string): string?
 		return "Giant +1000%"
 	elseif string.find(lowerText, "astral", 1, true) then
 		return "Astral"
+	elseif string.find(lowerText, "nebula", 1, true) then
+		return "Nebula"
 	elseif string.find(lowerText, "divine", 1, true) then
 		return "Divine"
 	elseif string.find(lowerText, "glitch", 1, true) then
@@ -409,6 +342,10 @@ local function playSpawnSoundByType(spawnKind: string)
 		notifSoundObj.SoundId = "rbxassetid://9118823104"
 		notifSoundObj.Pitch = 1.25
 		notifSoundObj.Volume = 0.85
+	elseif spawnKind == "Nebula" then
+		notifSoundObj.SoundId = "rbxassetid://9118828563"
+		notifSoundObj.Pitch = 1.35
+		notifSoundObj.Volume = 0.88
 	elseif spawnKind == "Divine" then
 		notifSoundObj.SoundId = "rbxassetid://9118828563"
 		notifSoundObj.Pitch = 1.05
@@ -418,7 +355,6 @@ local function playSpawnSoundByType(spawnKind: string)
 		notifSoundObj.Pitch = 0.88
 		notifSoundObj.Volume = 0.9
 	else
-		-- Giant +1000%
 		notifSoundObj.SoundId = "rbxassetid://9118823104"
 		notifSoundObj.Pitch = 0.72
 		notifSoundObj.Volume = 0.95
@@ -435,7 +371,10 @@ local function showModernSpawnToast(spawnKind: string, fruitName: string, zoneLo
 
 	local bannerColor = Color3.fromRGB(109, 40, 217)
 	local badge = "🌌✨ ASTRAL"
-	if spawnKind == "Divine" then
+	if spawnKind == "Nebula" then
+		bannerColor = Color3.fromRGB(147, 51, 234)
+		badge = "🌠🪐 NEBULA"
+	elseif spawnKind == "Divine" then
 		bannerColor = Color3.fromRGB(217, 119, 6)
 		badge = "☀️👑 DIVINE"
 	elseif spawnKind == "Glitch" then
@@ -479,7 +418,7 @@ local function showModernSpawnToast(spawnKind: string, fruitName: string, zoneLo
 end
 
 -- ==========================================
--- FITUR DISCORD ALERT (ASTRAL, DIVINE, GLITCH & GIANT +1000% + @everyone)
+-- FITUR DISCORD ALERT (ASTRAL, NEBULA, DIVINE, GLITCH & GIANT +1000% + @everyone)
 -- ==========================================
 local DEFAULT_DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1582638182703439944/ghVzs3IA_XwfyjVcJSIM0539P15LnP0i9Ja5goZ3pz3PNTlJXXLVstNuIorr3qbG1dpt"
 local discordAlertEnabled = true
@@ -516,6 +455,8 @@ end
 local function getSpawnStyle(spawnKind: string): (string, number)
 	if spawnKind == "Astral" then
 		return "🌌✨ Astral", 10181046
+	elseif spawnKind == "Nebula" then
+		return "🌠🪐 Nebula", 9644282
 	elseif spawnKind == "Divine" then
 		return "☀️👑 Divine", 15844367
 	elseif spawnKind == "Glitch" then
@@ -856,6 +797,7 @@ local THEME = table.freeze({
 	SurfaceAlt = Color3.fromRGB(32, 36, 48),
 	Stroke = Color3.fromRGB(52, 58, 76),
 	Accent = Color3.fromRGB(99, 102, 241),
+	Purple = Color3.fromRGB(168, 85, 247),
 	Success = Color3.fromRGB(34, 197, 94),
 	Danger = Color3.fromRGB(239, 68, 68),
 	Warning = Color3.fromRGB(245, 158, 11),
@@ -948,8 +890,8 @@ addStroke(miniIcon, THEME.Accent, 1.5)
 -- Window utama
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.fromOffset(720, 515)
-mainFrame.Position = UDim2.new(0.5, -360, 0.5, -257)
+mainFrame.Size = UDim2.fromOffset(740, 515)
+mainFrame.Position = UDim2.new(0.5, -370, 0.5, -257)
 mainFrame.BackgroundColor3 = THEME.Bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -958,7 +900,7 @@ mainFrame.Parent = screenGui
 addCorner(mainFrame, 14)
 addStroke(mainFrame, THEME.Stroke, 1)
 
-local MIN_W, MIN_H = 520, 340
+local MIN_W, MIN_H = 540, 340
 local MAX_W, MAX_H = 1050, 760
 
 -- TopBar
@@ -981,7 +923,7 @@ local titleLabel = Instance.new("TextLabel")
 titleLabel.Size = UDim2.new(1, -160, 1, 0)
 titleLabel.Position = UDim2.fromOffset(14, 0)
 titleLabel.BackgroundTransparency = 1
-titleLabel.Text = "ZONE & SERVER HUB [LOCKED]"
+titleLabel.Text = "SERVER & SPAWN HUB [LOCKED]"
 titleLabel.TextColor3 = THEME.Text
 titleLabel.Font = Enum.Font.GothamBold
 titleLabel.TextSize = 14
@@ -1213,215 +1155,9 @@ local function createTabButton(name: string, displayText: string, order: number)
 end
 
 -- ==========================================
--- TAB 1: ZONES (LOCKED)
+-- TAB 1: ANTI-AFK (LOCKED)
 -- ==========================================
-createTabButton("Zones", "Zones (1–22)", 1)
-local zonesPage = createTabPage("Zones")
-
-local zoneTopControls = Instance.new("Frame")
-zoneTopControls.Size = UDim2.new(1, 0, 0, 34)
-zoneTopControls.BackgroundTransparency = 1
-zoneTopControls.Parent = zonesPage
-
-local sortAsc = true
-local sortBtn = Instance.new("TextButton")
-sortBtn.Size = UDim2.fromOffset(148, 32)
-sortBtn.BackgroundColor3 = THEME.SurfaceAlt
-sortBtn.Text = "Sort: Zone1 → Zone22"
-sortBtn.TextColor3 = THEME.Text
-sortBtn.Font = Enum.Font.GothamSemibold
-sortBtn.TextSize = 11
-sortBtn.Parent = zoneTopControls
-addCorner(sortBtn, 8)
-addStroke(sortBtn, THEME.Stroke, 1)
-
-local refreshZoneBtn = Instance.new("TextButton")
-refreshZoneBtn.Size = UDim2.fromOffset(102, 32)
-refreshZoneBtn.Position = UDim2.fromOffset(154, 0)
-refreshZoneBtn.BackgroundColor3 = THEME.SurfaceAlt
-refreshZoneBtn.Text = "Refresh"
-refreshZoneBtn.TextColor3 = THEME.Text
-refreshZoneBtn.Font = Enum.Font.GothamSemibold
-refreshZoneBtn.TextSize = 11
-refreshZoneBtn.Parent = zoneTopControls
-addCorner(refreshZoneBtn, 8)
-addStroke(refreshZoneBtn, THEME.Stroke, 1)
-
-local homeQuickTpBtn = Instance.new("TextButton")
-homeQuickTpBtn.Size = UDim2.fromOffset(116, 32)
-homeQuickTpBtn.Position = UDim2.fromOffset(262, 0)
-homeQuickTpBtn.BackgroundColor3 = THEME.Success
-homeQuickTpBtn.Text = "TP Home Plot"
-homeQuickTpBtn.TextColor3 = THEME.Bg
-homeQuickTpBtn.Font = Enum.Font.GothamBold
-homeQuickTpBtn.TextSize = 11
-homeQuickTpBtn.Parent = zoneTopControls
-addCorner(homeQuickTpBtn, 8)
-
-homeQuickTpBtn.MouseButton1Click:Connect(function()
-	local plate = getHomeTarget()
-	teleportToInstance(plate, "Home (Plot2.Plate)", statusLabel)
-end)
-
-local zoneScroll = Instance.new("ScrollingFrame")
-zoneScroll.Size = UDim2.new(1, 0, 1, -40)
-zoneScroll.Position = UDim2.fromOffset(0, 40)
-zoneScroll.BackgroundColor3 = THEME.Surface
-zoneScroll.BorderSizePixel = 0
-zoneScroll.ScrollBarThickness = 5
-zoneScroll.CanvasSize = UDim2.fromOffset(0, 0)
-zoneScroll.Parent = zonesPage
-addCorner(zoneScroll, 10)
-addStroke(zoneScroll, THEME.Stroke, 1)
-
-local zoneListLayout = Instance.new("UIListLayout")
-zoneListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-zoneListLayout.Padding = UDim.new(0, 6)
-zoneListLayout.Parent = zoneScroll
-
-local zoneListPad = Instance.new("UIPadding")
-zoneListPad.PaddingTop = UDim.new(0, 8)
-zoneListPad.PaddingBottom = UDim.new(0, 8)
-zoneListPad.PaddingLeft = UDim.new(0, 8)
-zoneListPad.PaddingRight = UDim.new(0, 8)
-zoneListPad.Parent = zoneScroll
-
-zoneListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-	zoneScroll.CanvasSize = UDim2.fromOffset(0, zoneListLayout.AbsoluteContentSize.Y + 18)
-end)
-
-local function rebuildZoneList()
-	for _, child in ipairs(zoneScroll:GetChildren()) do
-		if child:IsA("Frame") then
-			child:Destroy()
-		end
-	end
-
-	local treeZones = getTreeZonesFolder()
-	local orderedItems: { ZoneItem } = {}
-	for _, item in ipairs(DEFAULT_ZONE_ORDER) do
-		table.insert(orderedItems, item)
-	end
-
-	table.sort(orderedItems, function(a, b)
-		if sortAsc then
-			return a.index < b.index
-		else
-			return a.index > b.index
-		end
-	end)
-
-	for orderIdx, item in ipairs(orderedItems) do
-		local rawKey = item.rawKey
-		local customName = item.customName
-		local zoneFolder = treeZones and treeZones:FindFirstChild(rawKey)
-
-		local subFolderCount = 0
-		if zoneFolder then
-			for _, desc in ipairs(zoneFolder:GetChildren()) do
-				if desc:IsA("Folder") then
-					subFolderCount += 1
-				end
-			end
-		end
-
-		local row = Instance.new("Frame")
-		row.Name = string.format("%02d_%s_Row", orderIdx, rawKey)
-		row.Size = UDim2.new(1, 0, 0, 44)
-		row.LayoutOrder = orderIdx
-		row.BackgroundColor3 = THEME.SurfaceAlt
-		row.Parent = zoneScroll
-		addCorner(row, 8)
-
-		local nameLbl = Instance.new("TextLabel")
-		nameLbl.Size = UDim2.new(1, -190, 0, 20)
-		nameLbl.Position = UDim2.fromOffset(10, 4)
-		nameLbl.BackgroundTransparency = 1
-		nameLbl.Text = string.format("%s (%s)", customName, rawKey)
-		nameLbl.TextColor3 = THEME.Text
-		nameLbl.Font = Enum.Font.GothamBold
-		nameLbl.TextSize = 12
-		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		nameLbl.Parent = row
-
-		local metaLbl = Instance.new("TextLabel")
-		metaLbl.Size = UDim2.new(1, -190, 0, 16)
-		metaLbl.Position = UDim2.fromOffset(10, 23)
-		metaLbl.BackgroundTransparency = 1
-		if zoneFolder then
-			metaLbl.Text = string.format("Folders: %d • Ready", subFolderCount)
-			metaLbl.TextColor3 = THEME.Subtext
-		else
-			metaLbl.Text = "Folder belum ditemukan di Workspace"
-			metaLbl.TextColor3 = THEME.Warning
-		end
-		metaLbl.Font = Enum.Font.Gotham
-		metaLbl.TextSize = 10
-		metaLbl.TextXAlignment = Enum.TextXAlignment.Left
-		metaLbl.Parent = row
-
-		local renameBtn = Instance.new("TextButton")
-		renameBtn.Size = UDim2.fromOffset(68, 28)
-		renameBtn.Position = UDim2.new(1, -152, 0.5, -14)
-		renameBtn.BackgroundColor3 = THEME.Bg
-		renameBtn.Text = "Rename"
-		renameBtn.TextColor3 = THEME.Text
-		renameBtn.Font = Enum.Font.GothamSemibold
-		renameBtn.TextSize = 11
-		renameBtn.Parent = row
-		addCorner(renameBtn, 6)
-		addStroke(renameBtn, THEME.Stroke, 1)
-
-		local tpBtn = Instance.new("TextButton")
-		tpBtn.Size = UDim2.fromOffset(72, 28)
-		tpBtn.Position = UDim2.new(1, -78, 0.5, -14)
-		tpBtn.BackgroundColor3 = THEME.Accent
-		tpBtn.Text = "Teleport"
-		tpBtn.TextColor3 = THEME.Text
-		tpBtn.Font = Enum.Font.GothamBold
-		tpBtn.TextSize = 11
-		tpBtn.Parent = row
-		addCorner(tpBtn, 6)
-
-		renameBtn.MouseButton1Click:Connect(function()
-			local currentFolder = getTreeZonesFolder() and getTreeZonesFolder():FindFirstChild(rawKey)
-			if currentFolder then
-				currentFolder.Name = customName
-				metaLbl.Text = string.format("Renamed → %s (%d folders)", customName, subFolderCount)
-				metaLbl.TextColor3 = THEME.Success
-				statusLabel.Text = "Status: Rename " .. rawKey .. " → " .. customName
-			else
-				statusLabel.Text = "Status: " .. rawKey .. " tidak ditemukan"
-			end
-		end)
-
-		tpBtn.MouseButton1Click:Connect(function()
-			local currentFolder = getTreeZonesFolder()
-			local target = currentFolder and (currentFolder:FindFirstChild(customName) or currentFolder:FindFirstChild(rawKey))
-			teleportToInstance(target, customName, statusLabel)
-		end)
-	end
-
-	zoneScroll.CanvasPosition = Vector2.zero
-	applyZIndexRecursively(mainFrame, 100000)
-end
-
-sortBtn.MouseButton1Click:Connect(function()
-	sortAsc = not sortAsc
-	sortBtn.Text = sortAsc and "Sort: Zone1 → Zone22" or "Sort: Zone22 → Zone1"
-	rebuildZoneList()
-end)
-
-refreshZoneBtn.MouseButton1Click:Connect(function()
-	rebuildZoneList()
-	statusLabel.Text = "Status: Daftar Zone diperbarui"
-end)
-
--- ==========================================
--- TAB 2: ANTI-AFK (LOCKED)
--- ==========================================
-createTabButton("AntiAFK", "Anti-AFK", 2)
+createTabButton("AntiAFK", "Anti-AFK", 1)
 local afkPage = createTabPage("AntiAFK")
 
 local afkCard = Instance.new("Frame")
@@ -1535,9 +1271,9 @@ local function fetchServersFewestFirst(): ({ ServerEntry }, string)
 end
 
 -- ==========================================
--- TAB 3: SERVER HOP (LOCKED)
+-- TAB 2: SERVER HOP (LOCKED)
 -- ==========================================
-createTabButton("ServerHop", "Server Hop", 3)
+createTabButton("ServerHop", "Server Hop", 2)
 local serverPage = createTabPage("ServerHop")
 
 local serverToolbar = Instance.new("Frame")
@@ -1734,9 +1470,9 @@ resetMarkerBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- TAB 4: DISCORD ALERT (ASTRAL, DIVINE, GLITCH & GIANT +1000% + @everyone)
+-- TAB 3: DISCORD ALERT (ASTRAL, NEBULA, DIVINE, GLITCH & GIANT +1000% + @everyone)
 -- ==========================================
-createTabButton("DiscordAlert", "Discord Alert", 4)
+createTabButton("DiscordAlert", "Discord Alert", 3)
 local discordPage = createTabPage("DiscordAlert")
 
 local discordCard = Instance.new("Frame")
@@ -1750,10 +1486,10 @@ local dcTitle = Instance.new("TextLabel")
 dcTitle.Size = UDim2.new(1, -24, 0, 26)
 dcTitle.Position = UDim2.fromOffset(14, 12)
 dcTitle.BackgroundTransparency = 1
-dcTitle.Text = "Discord Notifier (Astral, Divine, Glitch & Giant +1000%)"
+dcTitle.Text = "Discord Notifier (Astral, Nebula, Divine, Glitch & Giant +1000%)"
 dcTitle.TextColor3 = THEME.Text
 dcTitle.Font = Enum.Font.GothamBold
-dcTitle.TextSize = 13
+dcTitle.TextSize = 12
 dcTitle.TextXAlignment = Enum.TextXAlignment.Left
 dcTitle.Parent = discordCard
 
@@ -1824,7 +1560,7 @@ local dcInfoLbl = Instance.new("TextLabel")
 dcInfoLbl.Size = UDim2.new(1, -28, 0, 56)
 dcInfoLbl.Position = UDim2.fromOffset(14, 218)
 dcInfoLbl.BackgroundTransparency = 1
-dcInfoLbl.Text = "Status Webhook: Aktif (Astral • Divine • Glitch • Giant +1000%)"
+dcInfoLbl.Text = "Status Webhook: Aktif (Astral • Nebula • Divine • Glitch • Giant +1000%)"
 dcInfoLbl.TextColor3 = THEME.Success
 dcInfoLbl.Font = Enum.Font.GothamSemibold
 dcInfoLbl.TextSize = 11
@@ -1854,7 +1590,7 @@ end)
 saveWebhookBtn.MouseButton1Click:Connect(function()
 	discordWebhookUrl = string.match(webhookBox.Text, "^%s*(.-)%s*$") or ""
 	if discordWebhookUrl ~= "" then
-		dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif (Astral • Divine • Glitch • Giant +1000%)"
+		dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif (Astral • Nebula • Divine • Glitch • Giant +1000%)"
 		dcInfoLbl.TextColor3 = THEME.Success
 		statusLabel.Text = "Status: Webhook Discord disimpan"
 	else
@@ -1871,23 +1607,23 @@ testWebhookBtn.MouseButton1Click:Connect(function()
 		dcInfoLbl.TextColor3 = THEME.Danger
 		return
 	end
-	showModernSpawnToast("Giant +1000%", "Giant +1000% Dragonfruit", "Zone11 Dragon Volcano", player.Name)
+	showModernSpawnToast("Nebula", "Nebula Dragonfruit", "Zone11 Dragon Volcano", player.Name)
 	sendDiscordNotification(
-		"Giant +1000%",
-		"A Giant +1000% Dragonfruit appeared in the Dragon Volcano!",
+		"Nebula",
+		"A Nebula Dragonfruit appeared in the Dragon Volcano!",
 		"Zone11 Dragon Volcano",
-		"Giant +1000% Dragonfruit",
+		"Nebula Dragonfruit",
 		player.Name,
 		"Test:ChatHere"
 	)
-	dcInfoLbl.Text = "Status Webhook: Mengirim notifikasi Giant +1000% uji coba..."
+	dcInfoLbl.Text = "Status Webhook: Mengirim notifikasi Nebula uji coba..."
 	dcInfoLbl.TextColor3 = THEME.Success
 end)
 
 -- ==========================================
--- TAB 5: ASTRAL / DIVINE / GLITCH / GIANT +1000% HOP
+-- TAB 4: ASTRAL / NEBULA / DIVINE / GLITCH HOP
 -- ==========================================
-createTabButton("SpawnHop", "Astral/Divine Hop", 5)
+createTabButton("SpawnHop", "Spawn Hop", 4)
 local spawnHopPage = createTabPage("SpawnHop")
 
 local spawnToolbar = Instance.new("Frame")
@@ -1896,7 +1632,7 @@ spawnToolbar.BackgroundTransparency = 1
 spawnToolbar.Parent = spawnHopPage
 
 local searchAstralBtn = Instance.new("TextButton")
-searchAstralBtn.Size = UDim2.fromOffset(66, 32)
+searchAstralBtn.Size = UDim2.fromOffset(62, 32)
 searchAstralBtn.BackgroundColor3 = THEME.Accent
 searchAstralBtn.Text = "Astral"
 searchAstralBtn.TextColor3 = THEME.Text
@@ -1905,9 +1641,20 @@ searchAstralBtn.TextSize = 10
 searchAstralBtn.Parent = spawnToolbar
 addCorner(searchAstralBtn, 8)
 
+local searchNebulaBtn = Instance.new("TextButton")
+searchNebulaBtn.Size = UDim2.fromOffset(62, 32)
+searchNebulaBtn.Position = UDim2.fromOffset(66, 0)
+searchNebulaBtn.BackgroundColor3 = THEME.Purple
+searchNebulaBtn.Text = "Nebula"
+searchNebulaBtn.TextColor3 = THEME.Text
+searchNebulaBtn.Font = Enum.Font.GothamBold
+searchNebulaBtn.TextSize = 10
+searchNebulaBtn.Parent = spawnToolbar
+addCorner(searchNebulaBtn, 8)
+
 local searchDivineBtn = Instance.new("TextButton")
-searchDivineBtn.Size = UDim2.fromOffset(66, 32)
-searchDivineBtn.Position = UDim2.fromOffset(70, 0)
+searchDivineBtn.Size = UDim2.fromOffset(62, 32)
+searchDivineBtn.Position = UDim2.fromOffset(132, 0)
 searchDivineBtn.BackgroundColor3 = THEME.Warning
 searchDivineBtn.Text = "Divine"
 searchDivineBtn.TextColor3 = THEME.Bg
@@ -1917,8 +1664,8 @@ searchDivineBtn.Parent = spawnToolbar
 addCorner(searchDivineBtn, 8)
 
 local searchGlitchBtn = Instance.new("TextButton")
-searchGlitchBtn.Size = UDim2.fromOffset(66, 32)
-searchGlitchBtn.Position = UDim2.fromOffset(140, 0)
+searchGlitchBtn.Size = UDim2.fromOffset(62, 32)
+searchGlitchBtn.Position = UDim2.fromOffset(198, 0)
 searchGlitchBtn.BackgroundColor3 = THEME.Cyan
 searchGlitchBtn.Text = "Glitch"
 searchGlitchBtn.TextColor3 = THEME.Bg
@@ -1927,32 +1674,20 @@ searchGlitchBtn.TextSize = 10
 searchGlitchBtn.Parent = spawnToolbar
 addCorner(searchGlitchBtn, 8)
 
-local searchGiantBtn = Instance.new("TextButton")
-searchGiantBtn.Size = UDim2.fromOffset(78, 32)
-searchGiantBtn.Position = UDim2.fromOffset(210, 0)
-searchGiantBtn.BackgroundColor3 = THEME.Success
-searchGiantBtn.Text = "Giant +1000%"
-searchGiantBtn.TextColor3 = THEME.Bg
-searchGiantBtn.Font = Enum.Font.GothamBold
-searchGiantBtn.TextSize = 10
-searchGiantBtn.Parent = spawnToolbar
-addCorner(searchGiantBtn, 8)
-
 local scanNowBtn = Instance.new("TextButton")
-scanNowBtn.Size = UDim2.fromOffset(70, 32)
-scanNowBtn.Position = UDim2.fromOffset(292, 0)
-scanNowBtn.BackgroundColor3 = THEME.SurfaceAlt
+scanNowBtn.Size = UDim2.fromOffset(68, 32)
+scanNowBtn.Position = UDim2.fromOffset(264, 0)
+scanNowBtn.BackgroundColor3 = THEME.Success
 scanNowBtn.Text = "Scan Tree"
-scanNowBtn.TextColor3 = THEME.Text
+scanNowBtn.TextColor3 = THEME.Bg
 scanNowBtn.Font = Enum.Font.GothamBold
 scanNowBtn.TextSize = 10
 scanNowBtn.Parent = spawnToolbar
 addCorner(scanNowBtn, 8)
-addStroke(scanNowBtn, THEME.Stroke, 1)
 
 local resetSpawnMarkerBtn = Instance.new("TextButton")
-resetSpawnMarkerBtn.Size = UDim2.fromOffset(72, 32)
-resetSpawnMarkerBtn.Position = UDim2.fromOffset(366, 0)
+resetSpawnMarkerBtn.Size = UDim2.fromOffset(66, 32)
+resetSpawnMarkerBtn.Position = UDim2.fromOffset(336, 0)
 resetSpawnMarkerBtn.BackgroundColor3 = THEME.SurfaceAlt
 resetSpawnMarkerBtn.Text = "Reset"
 resetSpawnMarkerBtn.TextColor3 = THEME.Text
@@ -1962,11 +1697,11 @@ resetSpawnMarkerBtn.Parent = spawnToolbar
 addCorner(resetSpawnMarkerBtn, 8)
 addStroke(resetSpawnMarkerBtn, THEME.Stroke, 1)
 
-local activeSpawnFilter: "Astral" | "Divine" | "Glitch" | "Giant +1000%" = "Astral"
+local activeSpawnFilter: "Astral" | "Nebula" | "Divine" | "Glitch" | "Giant +1000%" = "Astral"
 
 local spawnModeLbl = Instance.new("TextLabel")
-spawnModeLbl.Size = UDim2.new(1, -442, 1, 0)
-spawnModeLbl.Position = UDim2.fromOffset(442, 0)
+spawnModeLbl.Size = UDim2.new(1, -408, 1, 0)
+spawnModeLbl.Position = UDim2.fromOffset(408, 0)
 spawnModeLbl.BackgroundTransparency = 1
 spawnModeLbl.Text = "Mode: Astral"
 spawnModeLbl.TextColor3 = THEME.Text
@@ -1980,7 +1715,7 @@ local spawnNotifDetailLbl = Instance.new("TextLabel")
 spawnNotifDetailLbl.Size = UDim2.new(1, 0, 0, 32)
 spawnNotifDetailLbl.Position = UDim2.fromOffset(0, 36)
 spawnNotifDetailLbl.BackgroundTransparency = 1
-spawnNotifDetailLbl.Text = "Scan: Khusus Tree di Zone1–Zone25 (Astral • Divine • Glitch • Giant +1000%)"
+spawnNotifDetailLbl.Text = "Scan: Khusus Tree di Zone1–Zone25 (Astral • Nebula • Divine • Glitch)"
 spawnNotifDetailLbl.TextColor3 = THEME.Subtext
 spawnNotifDetailLbl.Font = Enum.Font.GothamSemibold
 spawnNotifDetailLbl.TextSize = 10
@@ -2044,7 +1779,7 @@ local function scanCurrentServerTreeOnly()
 	end
 end
 
-local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch" | "Giant +1000%"): ({ ServerEntry }, string, string)
+local function buildSpawnHopEntries(targetSpawn: "Astral" | "Nebula" | "Divine" | "Glitch" | "Giant +1000%"): ({ ServerEntry }, string, string)
 	local rawServers, fetchInfo = fetchServersFewestFirst()
 	local scannedSpawn, scannedZone, scannedFruit, scannedPath = runServerSpawnScan(false)
 
@@ -2084,14 +1819,14 @@ local function buildSpawnHopEntries(targetSpawn: "Astral" | "Divine" | "Glitch" 
 	local finalList = (#verifiedMatches > 0) and verifiedMatches or fallbackOthers
 	local detailText = string.format(
 		"Tree Zone1–25: %s | Path: %s",
-		(activeSpawn and (activeSpawn .. " (" .. (scannedFruit or "") .. ") di " .. activeZone)) or "Tidak ada spawn di Tree Zone1–25",
+		(activeSpawn and (activeSpawn .. " (" .. (scannedFruit or "") .. ") di " .. activeZone)) or "Tidak ada spawn di Tree Zone1–Zone25",
 		activePath
 	)
 	local statusMsg = string.format("%s [%s]", fetchInfo, targetSpawn)
 	return finalList, statusMsg, detailText
 end
 
-local function rebuildSpawnHopList(targetSpawn: "Astral" | "Divine" | "Glitch" | "Giant +1000%")
+local function rebuildSpawnHopList(targetSpawn: "Astral" | "Nebula" | "Divine" | "Glitch" | "Giant +1000%")
 	activeSpawnFilter = targetSpawn
 	spawnModeLbl.Text = "Mode: " .. targetSpawn
 	local entries, infoText, detailText = buildSpawnHopEntries(targetSpawn)
@@ -2107,6 +1842,13 @@ searchAstralBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
+searchNebulaBtn.MouseButton1Click:Connect(function()
+	statusLabel.Text = "Status: Mencari server Nebula (Tree Zone1–25)..."
+	task.defer(function()
+		rebuildSpawnHopList("Nebula")
+	end)
+end)
+
 searchDivineBtn.MouseButton1Click:Connect(function()
 	statusLabel.Text = "Status: Mencari server Divine (Tree Zone1–25)..."
 	task.defer(function()
@@ -2118,13 +1860,6 @@ searchGlitchBtn.MouseButton1Click:Connect(function()
 	statusLabel.Text = "Status: Mencari server Glitch (Tree Zone1–25)..."
 	task.defer(function()
 		rebuildSpawnHopList("Glitch")
-	end)
-end)
-
-searchGiantBtn.MouseButton1Click:Connect(function()
-	statusLabel.Text = "Status: Mencari server Giant +1000% (Tree Zone1–25)..."
-	task.defer(function()
-		rebuildSpawnHopList("Giant +1000%")
 	end)
 end)
 
@@ -2155,9 +1890,9 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- TAB 6: AUTO TAP TRAINING (LOCKED, STRICT < x50)
+-- TAB 5: AUTO TAP TRAINING (LOCKED, STRICT < x50)
 -- ==========================================
-createTabButton("AutoTap", "Auto Tap", 6)
+createTabButton("AutoTap", "Auto Tap", 5)
 local autoTapPage = createTabPage("AutoTap")
 
 local autoTapCard = Instance.new("Frame")
@@ -2258,11 +1993,10 @@ end)
 -- ==========================================
 -- INISIALISASI AWAL & TOPMOST
 -- ==========================================
-tabPages["Zones"].Visible = true
-tabButtons["Zones"].BackgroundColor3 = THEME.Accent
-tabButtons["Zones"].TextColor3 = THEME.Text
+tabPages["AntiAFK"].Visible = true
+tabButtons["AntiAFK"].BackgroundColor3 = THEME.Accent
+tabButtons["AntiAFK"].TextColor3 = THEME.Text
 
-rebuildZoneList()
 task.defer(rebuildServerList)
 task.defer(function()
 	rebuildSpawnHopList("Astral")
