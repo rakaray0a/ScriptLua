@@ -1,3 +1,5 @@
+--!strict
+-- Taruh LocalScript ini di: StarterPlayer > StarterPlayerScripts (atau execute langsung)
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -17,7 +19,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 -- ==========================================
 -- GUARD ANTI-TIMPA JIKA DI-EXECUTE ULANG
 -- ==========================================
-local SINGLETON_ATTR = "ModernZoneHubActive_v18"
+local SINGLETON_ATTR = "ModernZoneHubActive_v19"
 local existingGui = playerGui:FindFirstChild("ModernZoneHubGui")
 if existingGui and existingGui:GetAttribute(SINGLETON_ATTR) == true then
 	local existingMain = existingGui:FindFirstChild("MainFrame")
@@ -158,6 +160,63 @@ local function resetVisitedServers()
 end
 
 -- ==========================================
+-- PERSISTENCE URL WEBHOOK DISCORD
+-- ==========================================
+local DEFAULT_DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1582638182703439944/ghVzs3IA_XwfyjVcJSIM0539P15LnP0i9Ja5goZ3pz3PNTlJXXLVstNuIorr3qbG1dpt"
+local WEBHOOK_STORAGE_FILE = "ModernZoneHub_DiscordWebhook.txt"
+local WEBHOOK_STORAGE_ATTR = "ModernZoneHub_SavedWebhookUrl"
+
+local function loadSavedWebhookUrl(): string
+	local env = (type(getgenv) == "function") and getgenv() or nil
+	if env and type(env._SavedDiscordWebhookUrl) == "string" and env._SavedDiscordWebhookUrl ~= "" then
+		return env._SavedDiscordWebhookUrl
+	end
+
+	local attrVal = playerGui:GetAttribute(WEBHOOK_STORAGE_ATTR)
+	if type(attrVal) == "string" and attrVal ~= "" then
+		return attrVal
+	end
+
+	local readFn = (env and env.readfile) or (rawget(_G, "readfile"))
+	local isFileFn = (env and env.isfile) or (rawget(_G, "isfile"))
+	if type(readFn) == "function" then
+		local okExists = true
+		if type(isFileFn) == "function" then
+			local exOk, exVal = pcall(isFileFn, WEBHOOK_STORAGE_FILE)
+			okExists = exOk and (exVal == true)
+		end
+		if okExists then
+			local okRead, content = pcall(readFn, WEBHOOK_STORAGE_FILE)
+			if okRead and type(content) == "string" then
+				local trimmed = string.match(content, "^%s*(.-)%s*$") or ""
+				if trimmed ~= "" then
+					return trimmed
+				end
+			end
+		end
+	end
+
+	return DEFAULT_DISCORD_WEBHOOK_URL
+end
+
+local function saveWebhookUrlPersistent(newUrl: string)
+	local trimmed = string.match(newUrl, "^%s*(.-)%s*$") or ""
+	local finalUrl = (trimmed ~= "") and trimmed or DEFAULT_DISCORD_WEBHOOK_URL
+
+	playerGui:SetAttribute(WEBHOOK_STORAGE_ATTR, finalUrl)
+
+	local env = (type(getgenv) == "function") and getgenv() or nil
+	if env then
+		env._SavedDiscordWebhookUrl = finalUrl
+	end
+
+	local writeFn = (env and env.writefile) or (rawget(_G, "writefile"))
+	if type(writeFn) == "function" then
+		pcall(writeFn, WEBHOOK_STORAGE_FILE, finalUrl)
+	end
+end
+
+-- ==========================================
 -- HTTP HELPER (DISCORD WEBHOOK)
 -- ==========================================
 type ServerEntry = {
@@ -224,7 +283,7 @@ local function matchSpawnKindFromLowerText(lowerText: string): string?
 	elseif string.find(lowerText, "divine", 1, true) then
 		return "Divine"
 	elseif string.find(lowerText, "glitch", 1, true) then
-		return "Glitch"
+		return "GLITCHED"
 	end
 	return nil
 end
@@ -348,7 +407,7 @@ local function playSpawnSoundByType(spawnKind: string)
 		notifSoundObj.SoundId = "rbxassetid://9118828563"
 		notifSoundObj.Pitch = 1.05
 		notifSoundObj.Volume = 0.85
-	elseif spawnKind == "Glitch" then
+	elseif spawnKind == "GLITCHED" then
 		notifSoundObj.SoundId = "rbxassetid://9118820561"
 		notifSoundObj.Pitch = 0.88
 		notifSoundObj.Volume = 0.9
@@ -375,9 +434,9 @@ local function showModernSpawnToast(spawnKind: string, fruitName: string, zoneLo
 	elseif spawnKind == "Divine" then
 		bannerColor = Color3.fromRGB(217, 119, 6)
 		badge = "☀️👑 DIVINE"
-	elseif spawnKind == "Glitch" then
+	elseif spawnKind == "GLITCHED" then
 		bannerColor = Color3.fromRGB(6, 182, 212)
-		badge = "⚡👾 GLITCH"
+		badge = "⚡👾 GLITCHED"
 	elseif spawnKind == "Giant +1000%" then
 		bannerColor = Color3.fromRGB(22, 163, 74)
 		badge = "🦖💥 GIANT +1000%"
@@ -416,11 +475,10 @@ local function showModernSpawnToast(spawnKind: string, fruitName: string, zoneLo
 end
 
 -- ==========================================
--- FITUR DISCORD ALERT (ASTRAL, NEBULA, DIVINE, GLITCH & GIANT +1000% + @everyone)
+-- FITUR DISCORD ALERT (ASTRAL, NEBULA, DIVINE, GLITCHED & GIANT +1000% + @everyone)
 -- ==========================================
-local DEFAULT_DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1582638182703439944/ghVzs3IA_XwfyjVcJSIM0539P15LnP0i9Ja5goZ3pz3PNTlJXXLVstNuIorr3qbG1dpt"
 local discordAlertEnabled = true
-local discordWebhookUrl = DEFAULT_DISCORD_WEBHOOK_URL
+local discordWebhookUrl = loadSavedWebhookUrl()
 local recentChatDedupe: { [string]: number } = {}
 
 local function isExcludedChatOrPath(instOrChannel: Instance?): boolean
@@ -457,8 +515,8 @@ local function getSpawnStyle(spawnKind: string): (string, number)
 		return "🌠🪐 Nebula", 9644282
 	elseif spawnKind == "Divine" then
 		return "☀️👑 Divine", 15844367
-	elseif spawnKind == "Glitch" then
-		return "⚡👾 Glitch", 3447003
+	elseif spawnKind == "GLITCHED" then
+		return "⚡👾 GLITCHED", 3447003
 	else
 		return "🦖💥 Giant +1000%", 2278750
 	end
@@ -1468,7 +1526,7 @@ resetMarkerBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- TAB 3: DISCORD ALERT (ASTRAL, NEBULA, DIVINE, GLITCH & GIANT +1000% + @everyone)
+-- TAB 3: DISCORD ALERT (ASTRAL, NEBULA, DIVINE, GLITCHED & GIANT +1000% + @everyone)
 -- ==========================================
 createTabButton("DiscordAlert", "Discord Alert", 3)
 local discordPage = createTabPage("DiscordAlert")
@@ -1484,7 +1542,7 @@ local dcTitle = Instance.new("TextLabel")
 dcTitle.Size = UDim2.new(1, -24, 0, 26)
 dcTitle.Position = UDim2.fromOffset(14, 12)
 dcTitle.BackgroundTransparency = 1
-dcTitle.Text = "Discord Notifier (Astral, Nebula, Divine, Glitch & Giant +1000%)"
+dcTitle.Text = "Discord Notifier (Astral, Nebula, Divine, GLITCHED & Giant +1000%)"
 dcTitle.TextColor3 = THEME.Text
 dcTitle.Font = Enum.Font.GothamBold
 dcTitle.TextSize = 12
@@ -1495,7 +1553,7 @@ local dcDesc = Instance.new("TextLabel")
 dcDesc.Size = UDim2.new(1, -24, 0, 44)
 dcDesc.Position = UDim2.fromOffset(14, 38)
 dcDesc.BackgroundTransparency = 1
-dcDesc.Text = "Format: [Spawn] Spawn Di Zone[berapa][nama zone] [username_player] @everyone. Memantau chat Here & banner atas layar."
+dcDesc.Text = "Format: [Spawn] Spawn Di Zone[berapa][nama zone] [username_player] @everyone. URL tersimpan otomatis saat execute ulang."
 dcDesc.TextColor3 = THEME.Subtext
 dcDesc.Font = Enum.Font.Gotham
 dcDesc.TextSize = 11
@@ -1520,7 +1578,7 @@ webhookBox.Size = UDim2.new(1, -28, 0, 34)
 webhookBox.Position = UDim2.fromOffset(14, 132)
 webhookBox.BackgroundColor3 = THEME.SurfaceAlt
 webhookBox.PlaceholderText = "Discord Webhook URL..."
-webhookBox.Text = DEFAULT_DISCORD_WEBHOOK_URL
+webhookBox.Text = discordWebhookUrl
 webhookBox.ClearTextOnFocus = false
 webhookBox.TextColor3 = THEME.Text
 webhookBox.PlaceholderColor3 = THEME.Subtext
@@ -1558,7 +1616,7 @@ local dcInfoLbl = Instance.new("TextLabel")
 dcInfoLbl.Size = UDim2.new(1, -28, 0, 56)
 dcInfoLbl.Position = UDim2.fromOffset(14, 218)
 dcInfoLbl.BackgroundTransparency = 1
-dcInfoLbl.Text = "Status Webhook: Aktif (Astral • Nebula • Divine • Glitch • Giant +1000%)"
+dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif"
 dcInfoLbl.TextColor3 = THEME.Success
 dcInfoLbl.Font = Enum.Font.GothamSemibold
 dcInfoLbl.TextSize = 11
@@ -1586,9 +1644,11 @@ dcToggleBtn.MouseButton1Click:Connect(function()
 end)
 
 saveWebhookBtn.MouseButton1Click:Connect(function()
-	discordWebhookUrl = string.match(webhookBox.Text, "^%s*(.-)%s*$") or ""
-	if discordWebhookUrl ~= "" then
-		dcInfoLbl.Text = "Status Webhook: Tersimpan & aktif (Astral • Nebula • Divine • Glitch • Giant +1000%)"
+	local entered = string.match(webhookBox.Text, "^%s*(.-)%s*$") or ""
+	if entered ~= "" then
+		discordWebhookUrl = entered
+		saveWebhookUrlPersistent(entered)
+		dcInfoLbl.Text = "Status Webhook: Tersimpan permanen & aktif"
 		dcInfoLbl.TextColor3 = THEME.Success
 		statusLabel.Text = "Status: Webhook Discord disimpan"
 	else
@@ -1599,27 +1659,31 @@ saveWebhookBtn.MouseButton1Click:Connect(function()
 end)
 
 testWebhookBtn.MouseButton1Click:Connect(function()
-	discordWebhookUrl = string.match(webhookBox.Text, "^%s*(.-)%s*$") or discordWebhookUrl
+	local entered = string.match(webhookBox.Text, "^%s*(.-)%s*$") or ""
+	if entered ~= "" then
+		discordWebhookUrl = entered
+		saveWebhookUrlPersistent(entered)
+	end
 	if discordWebhookUrl == "" then
 		dcInfoLbl.Text = "Status Webhook: Masukkan URL webhook terlebih dahulu"
 		dcInfoLbl.TextColor3 = THEME.Danger
 		return
 	end
-	showModernSpawnToast("Nebula", "Nebula Dragonfruit", "Zone11 Dragon Volcano", player.Name)
+	showModernSpawnToast("GLITCHED", "GLITCHED Dragonfruit", "Zone11 Dragon Volcano", player.Name)
 	sendDiscordNotification(
-		"Nebula",
-		"A Nebula Dragonfruit appeared in the Dragon Volcano!",
+		"GLITCHED",
+		"A GLITCHED Dragonfruit appeared in the Dragon Volcano!",
 		"Zone11 Dragon Volcano",
-		"Nebula Dragonfruit",
+		"GLITCHED Dragonfruit",
 		player.Name,
 		"Test:ChatHere"
 	)
-	dcInfoLbl.Text = "Status Webhook: Mengirim notifikasi Nebula uji coba..."
+	dcInfoLbl.Text = "Status Webhook: Mengirim notifikasi GLITCHED uji coba..."
 	dcInfoLbl.TextColor3 = THEME.Success
 end)
 
 -- ==========================================
--- TAB 4: ASTRAL / NEBULA / DIVINE / GLITCH HOP
+-- TAB 4: ASTRAL / NEBULA / DIVINE / GLITCHED HOP
 -- ==========================================
 createTabButton("SpawnHop", "Spawn Hop", 4)
 local spawnHopPage = createTabPage("SpawnHop")
@@ -1662,19 +1726,19 @@ searchDivineBtn.Parent = spawnToolbar
 addCorner(searchDivineBtn, 8)
 
 local searchGlitchBtn = Instance.new("TextButton")
-searchGlitchBtn.Size = UDim2.fromOffset(62, 32)
+searchGlitchBtn.Size = UDim2.fromOffset(66, 32)
 searchGlitchBtn.Position = UDim2.fromOffset(198, 0)
 searchGlitchBtn.BackgroundColor3 = THEME.Cyan
-searchGlitchBtn.Text = "Glitch"
+searchGlitchBtn.Text = "GLITCHED"
 searchGlitchBtn.TextColor3 = THEME.Bg
 searchGlitchBtn.Font = Enum.Font.GothamBold
-searchGlitchBtn.TextSize = 10
+searchGlitchBtn.TextSize = 9
 searchGlitchBtn.Parent = spawnToolbar
 addCorner(searchGlitchBtn, 8)
 
 local scanNowBtn = Instance.new("TextButton")
 scanNowBtn.Size = UDim2.fromOffset(68, 32)
-scanNowBtn.Position = UDim2.fromOffset(264, 0)
+scanNowBtn.Position = UDim2.fromOffset(268, 0)
 scanNowBtn.BackgroundColor3 = THEME.Success
 scanNowBtn.Text = "Scan Tree"
 scanNowBtn.TextColor3 = THEME.Bg
@@ -1684,8 +1748,8 @@ scanNowBtn.Parent = spawnToolbar
 addCorner(scanNowBtn, 8)
 
 local resetSpawnMarkerBtn = Instance.new("TextButton")
-resetSpawnMarkerBtn.Size = UDim2.fromOffset(66, 32)
-resetSpawnMarkerBtn.Position = UDim2.fromOffset(336, 0)
+resetSpawnMarkerBtn.Size = UDim2.fromOffset(64, 32)
+resetSpawnMarkerBtn.Position = UDim2.fromOffset(340, 0)
 resetSpawnMarkerBtn.BackgroundColor3 = THEME.SurfaceAlt
 resetSpawnMarkerBtn.Text = "Reset"
 resetSpawnMarkerBtn.TextColor3 = THEME.Text
@@ -1695,11 +1759,11 @@ resetSpawnMarkerBtn.Parent = spawnToolbar
 addCorner(resetSpawnMarkerBtn, 8)
 addStroke(resetSpawnMarkerBtn, THEME.Stroke, 1)
 
-local activeSpawnFilter: "Astral" | "Nebula" | "Divine" | "Glitch" | "Giant +1000%" = "Astral"
+local activeSpawnFilter: "Astral" | "Nebula" | "Divine" | "GLITCHED" | "Giant +1000%" = "Astral"
 
 local spawnModeLbl = Instance.new("TextLabel")
-spawnModeLbl.Size = UDim2.new(1, -408, 1, 0)
-spawnModeLbl.Position = UDim2.fromOffset(408, 0)
+spawnModeLbl.Size = UDim2.new(1, -410, 1, 0)
+spawnModeLbl.Position = UDim2.fromOffset(410, 0)
 spawnModeLbl.BackgroundTransparency = 1
 spawnModeLbl.Text = "Mode: Astral"
 spawnModeLbl.TextColor3 = THEME.Text
@@ -1713,7 +1777,7 @@ local spawnNotifDetailLbl = Instance.new("TextLabel")
 spawnNotifDetailLbl.Size = UDim2.new(1, 0, 0, 32)
 spawnNotifDetailLbl.Position = UDim2.fromOffset(0, 36)
 spawnNotifDetailLbl.BackgroundTransparency = 1
-spawnNotifDetailLbl.Text = "Scan: Khusus Tree di Zone1–Zone25 (Astral • Nebula • Divine • Glitch)"
+spawnNotifDetailLbl.Text = "Scan: Khusus Tree di Zone1–Zone25 (Astral • Nebula • Divine • GLITCHED)"
 spawnNotifDetailLbl.TextColor3 = THEME.Subtext
 spawnNotifDetailLbl.Font = Enum.Font.GothamSemibold
 spawnNotifDetailLbl.TextSize = 10
@@ -1777,7 +1841,7 @@ local function scanCurrentServerTreeOnly()
 	end
 end
 
-local function buildSpawnHopEntries(targetSpawn: "Astral" | "Nebula" | "Divine" | "Glitch" | "Giant +1000%"): ({ ServerEntry }, string, string)
+local function buildSpawnHopEntries(targetSpawn: "Astral" | "Nebula" | "Divine" | "GLITCHED" | "Giant +1000%"): ({ ServerEntry }, string, string)
 	local rawServers, fetchInfo = fetchServersFewestFirst()
 	local scannedSpawn, scannedZone, scannedFruit, scannedPath = runServerSpawnScan(false)
 
@@ -1824,7 +1888,7 @@ local function buildSpawnHopEntries(targetSpawn: "Astral" | "Nebula" | "Divine" 
 	return finalList, statusMsg, detailText
 end
 
-local function rebuildSpawnHopList(targetSpawn: "Astral" | "Nebula" | "Divine" | "Glitch" | "Giant +1000%")
+local function rebuildSpawnHopList(targetSpawn: "Astral" | "Nebula" | "Divine" | "GLITCHED" | "Giant +1000%")
 	activeSpawnFilter = targetSpawn
 	spawnModeLbl.Text = "Mode: " .. targetSpawn
 	local entries, infoText, detailText = buildSpawnHopEntries(targetSpawn)
@@ -1855,9 +1919,9 @@ searchDivineBtn.MouseButton1Click:Connect(function()
 end)
 
 searchGlitchBtn.MouseButton1Click:Connect(function()
-	statusLabel.Text = "Status: Mencari server Glitch (Tree Zone1–25)..."
+	statusLabel.Text = "Status: Mencari server GLITCHED (Tree Zone1–25)..."
 	task.defer(function()
-		rebuildSpawnHopList("Glitch")
+		rebuildSpawnHopList("GLITCHED")
 	end)
 end)
 
