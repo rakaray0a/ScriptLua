@@ -1,0 +1,809 @@
+-- LocalScript: Auto Tree Farm (workspace.Lobby.TreeZones -> Zone1 s/d Zone29)
+-- Cepat (stay 0.2s), lewati model kosong / sudah ditebang, urut Zone1 -> Zone29
+-- Letakkan di: StarterPlayer > StarterPlayerScripts
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local HttpService = game:GetService("HttpService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ==========================================
+-- SESSION / NON-OVERWRITE GUARD
+-- ==========================================
+local SESSION_ID = HttpService:GenerateGUID(false)
+local REGISTRY_KEY = "_AutoTreeFarm_ActiveSession"
+
+shared[REGISTRY_KEY] = SESSION_ID
+
+for _, gui in ipairs(playerGui:GetChildren()) do
+	if string.find(gui.Name, "AutoTreeFarmUI", 1, true) then
+		gui:Destroy()
+	end
+end
+
+local function isCurrentSession()
+	return shared[REGISTRY_KEY] == SESSION_ID
+end
+
+-- ==========================================
+-- KONFIGURASI
+-- ==========================================
+local START_ZONE = 1
+local END_ZONE = 29
+local STAY_AT_MODEL_SECONDS = 0.2 -- Durasi mendekati setiap model pohon (0.2 detik)
+local ARRIVAL_DISTANCE = 9 -- Jarak dianggap sudah mendekati model pohon
+local MAX_WALK_SECONDS = 1.2 -- Batas waktu jalan ke satu model agar tidak stuck di model kosong/terhalang
+
+local isRunning = false
+local currentStatus = "Idle"
+local enabledZones = {}
+for z = START_ZONE, END_ZONE do
+	enabledZones[z] = true
+end
+
+-- ==========================================
+-- PEMBUATAN UI MODERN & RESPONSIF
+-- ==========================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AutoTreeFarmUI_" .. string.sub(SESSION_ID, 1, 8)
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local uiScale = Instance.new("UIScale")
+uiScale.Parent = screenGui
+
+local function updateScale()
+	if not isCurrentSession() then return end
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+	local vp = camera.ViewportSize
+	local baseMin = math.min(vp.X, vp.Y)
+	uiScale.Scale = math.clamp(baseMin / 650, 0.65, 1.35)
+end
+
+updateScale()
+if workspace.CurrentCamera then
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+end
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.fromOffset(315, 310)
+mainFrame.Position = UDim2.new(0.03, 0, 0.20, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 12)
+mainCorner.Parent = mainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(55, 60, 75)
+mainStroke.Thickness = 1.2
+mainStroke.Parent = mainFrame
+
+local sizeConstraint = Instance.new("UISizeConstraint")
+sizeConstraint.MinSize = Vector2.new(250, 230)
+sizeConstraint.MaxSize = Vector2.new(540, 480)
+sizeConstraint.Parent = mainFrame
+
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, 0, 0, 36)
+topBar.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+topBar.BorderSizePixel = 0
+topBar.Parent = mainFrame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 12)
+topCorner.Parent = topBar
+
+local topCover = Instance.new("Frame")
+topCover.Size = UDim2.new(1, 0, 0, 12)
+topCover.Position = UDim2.new(0, 0, 1, -12)
+topCover.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+topCover.BorderSizePixel = 0
+topCover.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -76, 1, 0)
+titleLabel.Position = UDim2.new(0, 12, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "TREE AUTO FARM (Z1-Z29)"
+titleLabel.TextColor3 = Color3.fromRGB(240, 244, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = topBar
+
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Name = "MinimizeBtn"
+minimizeBtn.Size = UDim2.fromOffset(24, 24)
+minimizeBtn.Position = UDim2.new(1, -58, 0.5, -12)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 64)
+minimizeBtn.Text = "-"
+minimizeBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+minimizeBtn.Font = Enum.Font.GothamBold
+minimizeBtn.TextSize = 16
+minimizeBtn.Parent = topBar
+
+local minCorner = Instance.new("UICorner")
+minCorner.CornerRadius = UDim.new(0, 6)
+minCorner.Parent = minimizeBtn
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Name = "CloseBtn"
+closeBtn.Size = UDim2.fromOffset(24, 24)
+closeBtn.Position = UDim2.new(1, -30, 0.5, -12)
+closeBtn.BackgroundColor3 = Color3.fromRGB(165, 52, 62)
+closeBtn.Text = "×"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 15
+closeBtn.Parent = topBar
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 6)
+closeCorner.Parent = closeBtn
+
+local contentFrame = Instance.new("Frame")
+contentFrame.Name = "Content"
+contentFrame.Size = UDim2.new(1, -20, 1, -48)
+contentFrame.Position = UDim2.new(0, 10, 0, 42)
+contentFrame.BackgroundTransparency = 1
+contentFrame.Parent = mainFrame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Name = "StatusLabel"
+statusLabel.Size = UDim2.new(1, 0, 0, 34)
+statusLabel.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
+statusLabel.Text = "Status: OFF | Idle"
+statusLabel.TextColor3 = Color3.fromRGB(185, 195, 215)
+statusLabel.Font = Enum.Font.GothamMedium
+statusLabel.TextSize = 11
+statusLabel.TextWrapped = true
+statusLabel.Parent = contentFrame
+
+local statusCorner = Instance.new("UICorner")
+statusCorner.CornerRadius = UDim.new(0, 8)
+statusCorner.Parent = statusLabel
+
+local zoneHeader = Instance.new("Frame")
+zoneHeader.Size = UDim2.new(1, 0, 0, 22)
+zoneHeader.Position = UDim2.new(0, 0, 0, 39)
+zoneHeader.BackgroundTransparency = 1
+zoneHeader.Parent = contentFrame
+
+local zoneTitle = Instance.new("TextLabel")
+zoneTitle.Size = UDim2.new(0.55, 0, 1, 0)
+zoneTitle.BackgroundTransparency = 1
+zoneTitle.Text = "Zones (Uncheck = Skip):"
+zoneTitle.TextColor3 = Color3.fromRGB(205, 215, 235)
+zoneTitle.Font = Enum.Font.GothamBold
+zoneTitle.TextSize = 11
+zoneTitle.TextXAlignment = Enum.TextXAlignment.Left
+zoneTitle.Parent = zoneHeader
+
+local allBtn = Instance.new("TextButton")
+allBtn.Size = UDim2.new(0.21, 0, 1, 0)
+allBtn.Position = UDim2.new(0.56, 0, 0, 0)
+allBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 68)
+allBtn.Text = "All"
+allBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+allBtn.Font = Enum.Font.GothamBold
+allBtn.TextSize = 10
+allBtn.Parent = zoneHeader
+
+local allCorner = Instance.new("UICorner")
+allCorner.CornerRadius = UDim.new(0, 5)
+allCorner.Parent = allBtn
+
+local noneBtn = Instance.new("TextButton")
+noneBtn.Size = UDim2.new(0.21, 0, 1, 0)
+noneBtn.Position = UDim2.new(0.79, 0, 0, 0)
+noneBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 68)
+noneBtn.Text = "None"
+noneBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+noneBtn.Font = Enum.Font.GothamBold
+noneBtn.TextSize = 10
+noneBtn.Parent = zoneHeader
+
+local noneCorner = Instance.new("UICorner")
+noneCorner.CornerRadius = UDim.new(0, 5)
+noneCorner.Parent = noneBtn
+
+local zoneListFrame = Instance.new("ScrollingFrame")
+zoneListFrame.Name = "ZoneListFrame"
+zoneListFrame.Size = UDim2.new(1, 0, 1, -112)
+zoneListFrame.Position = UDim2.new(0, 0, 0, 65)
+zoneListFrame.BackgroundColor3 = Color3.fromRGB(26, 29, 38)
+zoneListFrame.BorderSizePixel = 0
+zoneListFrame.ScrollBarThickness = 5
+zoneListFrame.CanvasSize = UDim2.fromOffset(0, 0)
+zoneListFrame.Parent = contentFrame
+
+local listCorner = Instance.new("UICorner")
+listCorner.CornerRadius = UDim.new(0, 8)
+listCorner.Parent = zoneListFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 4)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = zoneListFrame
+
+local listPadding = Instance.new("UIPadding")
+listPadding.PaddingTop = UDim.new(0, 6)
+listPadding.PaddingBottom = UDim.new(0, 6)
+listPadding.PaddingLeft = UDim.new(0, 6)
+listPadding.PaddingRight = UDim.new(0, 6)
+listPadding.Parent = zoneListFrame
+
+listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	zoneListFrame.CanvasSize = UDim2.fromOffset(0, listLayout.AbsoluteContentSize.Y + 14)
+end)
+
+local zoneCheckButtons = {}
+
+local function setZoneChecked(zIdx, checked)
+	enabledZones[zIdx] = checked
+	local row = zoneCheckButtons[zIdx]
+	if row then
+		row.Box.Text = checked and "✓" or ""
+		row.Box.BackgroundColor3 = checked and Color3.fromRGB(52, 168, 95) or Color3.fromRGB(55, 60, 74)
+		row.Row.BackgroundColor3 = checked and Color3.fromRGB(34, 38, 50) or Color3.fromRGB(29, 31, 38)
+	end
+end
+
+for z = START_ZONE, END_ZONE do
+	local rowFrame = Instance.new("Frame")
+	rowFrame.Name = "ZoneRow_" .. z
+	rowFrame.LayoutOrder = z
+	rowFrame.Size = UDim2.new(1, -6, 0, 26)
+	rowFrame.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+	rowFrame.BorderSizePixel = 0
+	rowFrame.Parent = zoneListFrame
+
+	local rowCorner = Instance.new("UICorner")
+	rowCorner.CornerRadius = UDim.new(0, 6)
+	rowCorner.Parent = rowFrame
+
+	local checkBtn = Instance.new("TextButton")
+	checkBtn.Name = "CheckBox"
+	checkBtn.Size = UDim2.fromOffset(20, 20)
+	checkBtn.Position = UDim2.new(0, 6, 0.5, -10)
+	checkBtn.BackgroundColor3 = Color3.fromRGB(52, 168, 95)
+	checkBtn.Text = "✓"
+	checkBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	checkBtn.Font = Enum.Font.GothamBold
+	checkBtn.TextSize = 13
+	checkBtn.Parent = rowFrame
+
+	local checkCorner = Instance.new("UICorner")
+	checkCorner.CornerRadius = UDim.new(0, 4)
+	checkCorner.Parent = checkBtn
+
+	local zoneLbl = Instance.new("TextButton")
+	zoneLbl.Size = UDim2.new(1, -34, 1, 0)
+	zoneLbl.Position = UDim2.new(0, 32, 0, 0)
+	zoneLbl.BackgroundTransparency = 1
+	zoneLbl.Text = "Zone" .. tostring(z)
+	zoneLbl.TextColor3 = Color3.fromRGB(235, 240, 252)
+	zoneLbl.Font = Enum.Font.GothamMedium
+	zoneLbl.TextSize = 12
+	zoneLbl.TextXAlignment = Enum.TextXAlignment.Left
+	zoneLbl.Parent = rowFrame
+
+	zoneCheckButtons[z] = {
+		Row = rowFrame,
+		Box = checkBtn,
+	}
+
+	local function toggleThisZone()
+		if not isCurrentSession() then return end
+		setZoneChecked(z, not enabledZones[z])
+	end
+
+	checkBtn.MouseButton1Click:Connect(toggleThisZone)
+	zoneLbl.MouseButton1Click:Connect(toggleThisZone)
+end
+
+allBtn.MouseButton1Click:Connect(function()
+	if not isCurrentSession() then return end
+	for z = START_ZONE, END_ZONE do
+		setZoneChecked(z, true)
+	end
+end)
+
+noneBtn.MouseButton1Click:Connect(function()
+	if not isCurrentSession() then return end
+	for z = START_ZONE, END_ZONE do
+		setZoneChecked(z, false)
+	end
+end)
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "ToggleBtn"
+toggleBtn.Size = UDim2.new(1, 0, 0, 40)
+toggleBtn.Position = UDim2.new(0, 0, 1, -40)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(210, 65, 75)
+toggleBtn.Text = "AUTO FARM: OFF"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 14
+toggleBtn.Parent = contentFrame
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 8)
+toggleCorner.Parent = toggleBtn
+
+local resizeHandle = Instance.new("TextButton")
+resizeHandle.Name = "ResizeHandle"
+resizeHandle.Size = UDim2.fromOffset(18, 18)
+resizeHandle.Position = UDim2.new(1, -18, 1, -18)
+resizeHandle.BackgroundColor3 = Color3.fromRGB(70, 78, 98)
+resizeHandle.Text = "◢"
+resizeHandle.TextColor3 = Color3.fromRGB(210, 220, 240)
+resizeHandle.Font = Enum.Font.GothamBold
+resizeHandle.TextSize = 12
+resizeHandle.Parent = mainFrame
+
+local resizeCorner = Instance.new("UICorner")
+resizeCorner.CornerRadius = UDim.new(0, 4)
+resizeCorner.Parent = resizeHandle
+
+local miniIcon = Instance.new("TextButton")
+miniIcon.Name = "MiniIcon"
+miniIcon.Size = UDim2.fromOffset(48, 48)
+miniIcon.Position = UDim2.new(0.03, 0, 0.25, 0)
+miniIcon.BackgroundColor3 = Color3.fromRGB(25, 28, 36)
+miniIcon.Text = "🌲"
+miniIcon.TextSize = 22
+miniIcon.Visible = false
+miniIcon.Active = true
+miniIcon.Parent = screenGui
+
+local miniCorner = Instance.new("UICorner")
+miniCorner.CornerRadius = UDim.new(0, 12)
+miniCorner.Parent = miniIcon
+
+local miniStroke = Instance.new("UIStroke")
+miniStroke.Color = Color3.fromRGB(90, 155, 255)
+miniStroke.Thickness = 1.6
+miniStroke.Parent = miniIcon
+
+-- ==========================================
+-- FUNGSI DRAG & RESIZE UI
+-- ==========================================
+local function makeDraggable(dragHandle, targetFrame)
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	dragHandle.InputBegan:Connect(function(input)
+		if not isCurrentSession() then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = targetFrame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	dragHandle.InputChanged:Connect(function(input)
+		if not isCurrentSession() then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not isCurrentSession() then return end
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			local scale = uiScale.Scale > 0 and uiScale.Scale or 1
+			targetFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + (delta.X / scale),
+				startPos.Y.Scale,
+				startPos.Y.Offset + (delta.Y / scale)
+			)
+		end
+	end)
+end
+
+makeDraggable(topBar, mainFrame)
+makeDraggable(miniIcon, miniIcon)
+
+do
+	local resizing = false
+	local resizeStart = nil
+	local startSize = nil
+
+	resizeHandle.InputBegan:Connect(function(input)
+		if not isCurrentSession() then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resizing = true
+			resizeStart = input.Position
+			startSize = mainFrame.Size
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					resizing = false
+				end
+			end)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not isCurrentSession() then return end
+		if resizing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - resizeStart
+			local scale = uiScale.Scale > 0 and uiScale.Scale or 1
+			local newW = math.clamp(startSize.X.Offset + (delta.X / scale), sizeConstraint.MinSize.X, sizeConstraint.MaxSize.X)
+			local newH = math.clamp(startSize.Y.Offset + (delta.Y / scale), sizeConstraint.MinSize.Y, sizeConstraint.MaxSize.Y)
+			mainFrame.Size = UDim2.fromOffset(newW, newH)
+		end
+	end)
+end
+
+-- ==========================================
+-- KONTROL MINIMIZE & ON/OFF
+-- ==========================================
+local function setStatus(text)
+	if not isCurrentSession() then return end
+	currentStatus = text
+	local stateText = isRunning and "ON" or "OFF"
+	statusLabel.Text = string.format("Status: %s | %s", stateText, currentStatus)
+end
+
+minimizeBtn.MouseButton1Click:Connect(function()
+	if not isCurrentSession() then return end
+	miniIcon.Position = mainFrame.Position
+	mainFrame.Visible = false
+	miniIcon.Visible = true
+end)
+
+miniIcon.MouseButton1Click:Connect(function()
+	if not isCurrentSession() then return end
+	mainFrame.Position = miniIcon.Position
+	miniIcon.Visible = false
+	mainFrame.Visible = true
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	if not isCurrentSession() then return end
+	isRunning = false
+	toggleBtn.Text = "AUTO FARM: OFF"
+	toggleBtn.BackgroundColor3 = Color3.fromRGB(210, 65, 75)
+	mainFrame.Visible = false
+	miniIcon.Visible = true
+	setStatus("Stopped & Minimized")
+end)
+
+-- ==========================================
+-- HELPER KARAKTER, TREE ZONES & AUTO SWING
+-- ==========================================
+local function getCharacterParts()
+	local char = player.Character
+	if not char then return nil, nil end
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not root or humanoid.Health <= 0 then
+		return nil, nil
+	end
+	return humanoid, root
+end
+
+local function getTargetPosition(targetObj)
+	if not targetObj or not targetObj.Parent then return nil end
+	if targetObj:IsA("BasePart") then
+		return targetObj.Position
+	elseif targetObj:IsA("Model") then
+		if targetObj.PrimaryPart then
+			return targetObj.PrimaryPart.Position
+		end
+		local ok, pivot = pcall(function()
+			return targetObj:GetPivot().Position
+		end)
+		if ok then return pivot end
+		local part = targetObj:FindFirstChildWhichIsA("BasePart", true)
+		if part then return part.Position end
+	end
+	return nil
+end
+
+local CHOPPED_INDICATORS = {
+	Canopy = true,
+	CanopyDark = true,
+	CanopyLight = true,
+	HangingFruit = true,
+	TrunkTop = true,
+	CutCube = true,
+	Highlight = true,
+}
+
+local function isTreeAlreadyChoppedOrEmpty(treeModel)
+	if not treeModel or not treeModel.Parent then
+		return true
+	end
+
+	local hasVisiblePart = false
+	local hasTreeIndicator = false
+
+	for _, desc in ipairs(treeModel:GetDescendants()) do
+		if desc:IsA("BasePart") and desc.Transparency < 0.95 then
+			hasVisiblePart = true
+		end
+		if CHOPPED_INDICATORS[desc.Name] then
+			if desc:IsA("BasePart") then
+				if desc.Transparency < 0.95 then
+					hasTreeIndicator = true
+				end
+			else
+				hasTreeIndicator = true
+			end
+		end
+	end
+
+	-- Kosong jika tidak ada part terlihat, atau sudah ditebang jika tidak ada indikator pohon utuh
+	if not hasVisiblePart then
+		return true
+	end
+	return not hasTreeIndicator
+end
+
+local function getTreesFolder(zoneIndex)
+	local lobby = workspace:FindFirstChild("Lobby")
+	if not lobby then return nil end
+	local treeZones = lobby:FindFirstChild("TreeZones")
+	if not treeZones then return nil end
+	local zoneFolder = treeZones:FindFirstChild("Zone" .. tostring(zoneIndex))
+	if not zoneFolder then return nil end
+	return zoneFolder:FindFirstChild("Trees")
+end
+
+local function getUnchoppedTreeModels(treesFolder, skippedModels)
+	if not treesFolder then return {} end
+	local models = {}
+	for _, child in ipairs(treesFolder:GetChildren()) do
+		if child:IsA("Model")
+			and not skippedModels[child]
+			and not isTreeAlreadyChoppedOrEmpty(child)
+			and getTargetPosition(child) ~= nil
+		then
+			table.insert(models, child)
+		end
+	end
+	table.sort(models, function(a, b)
+		if a.Name ~= b.Name then
+			return a.Name < b.Name
+		end
+		return a:GetDebugId() < b:GetDebugId()
+	end)
+	return models
+end
+
+local function findAutoSwingButton()
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if desc:IsA("GuiButton") and desc.Visible then
+					local nameLower = string.lower(desc.Name)
+					local matched = string.find(nameLower, "autoswing") or string.find(nameLower, "auto_swing") or string.find(nameLower, "swing")
+					if not matched then
+						for _, txt in ipairs(desc:GetDescendants()) do
+							if txt:IsA("TextLabel") or txt:IsA("TextButton") then
+								if string.find(string.lower(txt.Text), "auto swing") then
+									matched = true
+									break
+								end
+							end
+						end
+					end
+					if matched then
+						return desc
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function isButtonGreen(btn)
+	if not btn then return false end
+	local c = btn.BackgroundColor3
+	if c.G > c.R + 0.15 and c.G > c.B + 0.15 then
+		return true
+	end
+	for _, desc in ipairs(btn:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			if string.find(string.lower(desc.Text), "stop") then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function isButtonRed(btn)
+	if not btn then return false end
+	local c = btn.BackgroundColor3
+	if c.R > c.G + 0.15 and c.R > c.B + 0.15 then
+		return true
+	end
+	for _, desc in ipairs(btn:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			if string.find(string.lower(desc.Text), "start") then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function triggerButtonClick(btn)
+	if not btn then return end
+	local absPos = btn.AbsolutePosition
+	local absSize = btn.AbsoluteSize
+	local centerX = absPos.X + (absSize.X * 0.5)
+	local centerY = absPos.Y + (absSize.Y * 0.5) + 36
+
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
+		task.wait(0.02)
+		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+	end)
+end
+
+local function ensureAutoSwingGreen()
+	if not isRunning or not isCurrentSession() then return end
+	local btn = findAutoSwingButton()
+	if btn and not isButtonGreen(btn) and isButtonRed(btn) then
+		triggerButtonClick(btn)
+	end
+end
+
+-- Jalan normal menggunakan Humanoid:MoveTo (tanpa mengubah kecepatan bawaan game)
+-- Mengembalikan true jika sampai, "SKIP" jika model kosong/tidak tercapai dalam MAX_WALK_SECONDS
+local function walkToTarget(treeModel)
+	local walkStart = os.clock()
+	local lastPos = nil
+	local lastJumpCheck = os.clock()
+
+	while isRunning and isCurrentSession() and not isTreeAlreadyChoppedOrEmpty(treeModel) do
+		local humanoid, root = getCharacterParts()
+		if not humanoid or not root then
+			task.wait(0.05)
+			continue
+		end
+
+		local targetPos = getTargetPosition(treeModel)
+		if not targetPos then
+			return "SKIP"
+		end
+
+		local currentPos = root.Position
+		local flatDist = (Vector3.new(targetPos.X, currentPos.Y, targetPos.Z) - currentPos).Magnitude
+		if flatDist <= ARRIVAL_DISTANCE then
+			return "REACHED"
+		end
+
+		humanoid:MoveTo(targetPos)
+
+		-- Jika melebihi batas waktu jalan ke model ini (misal model kosong/terhalang), lewati ke model lain
+		if (os.clock() - walkStart) >= MAX_WALK_SECONDS then
+			return "SKIP"
+		end
+
+		if (os.clock() - lastJumpCheck) >= 0.6 then
+			if lastPos and (currentPos - lastPos).Magnitude < 1.0 then
+				humanoid.Jump = true
+			end
+			lastPos = currentPos
+			lastJumpCheck = os.clock()
+		end
+
+		task.wait(0.04)
+	end
+
+	return "SKIP"
+end
+
+-- ==========================================
+-- LOOP BERURUTAN: ZONE1 -> ZONE2 -> ... -> ZONE29
+-- ==========================================
+local function runFarmLoop()
+	local zoneIdx = START_ZONE
+
+	while isRunning and isCurrentSession() do
+		if zoneIdx > END_ZONE then
+			setStatus("Zone29 selesai! Kembali ke Zone1...")
+			zoneIdx = START_ZONE
+			task.wait(0.05)
+		end
+
+		if not enabledZones[zoneIdx] then
+			setStatus("Zone" .. zoneIdx .. " di-uncheck (skip)")
+			zoneIdx += 1
+			task.wait(0.02)
+			continue
+		end
+
+		local treesFolder = getTreesFolder(zoneIdx)
+		if not treesFolder then
+			setStatus("Zone" .. zoneIdx .. " tidak ditemukan, lanjut...")
+			zoneIdx += 1
+			task.wait(0.02)
+			continue
+		end
+
+		local skippedModels = {}
+
+		while isRunning and isCurrentSession() and enabledZones[zoneIdx] do
+			local unchoppedModels = getUnchoppedTreeModels(treesFolder, skippedModels)
+			if #unchoppedModels == 0 then
+				break
+			end
+
+			local treeModel = unchoppedModels[1]
+			setStatus(string.format("Zone%d (%d) | Ke %s", zoneIdx, #unchoppedModels, treeModel.Name))
+
+			local moveState = walkToTarget(treeModel)
+			if not isRunning or not isCurrentSession() then break end
+
+			if moveState == "SKIP" or isTreeAlreadyChoppedOrEmpty(treeModel) then
+				skippedModels[treeModel] = true
+				continue
+			end
+
+			if moveState == "REACHED" then
+				ensureAutoSwingGreen()
+				setStatus(string.format("Zone%d | %s (0.2s)", zoneIdx, treeModel.Name))
+
+				local stayDeadline = os.clock() + STAY_AT_MODEL_SECONDS
+				while isRunning and isCurrentSession() and not isTreeAlreadyChoppedOrEmpty(treeModel) and os.clock() < stayDeadline do
+					task.wait(0.02)
+				end
+
+				-- Setelah 0.2 detik, tandai model ini sudah dikunjungi pada putaran ini agar tidak stuck berulang
+				skippedModels[treeModel] = true
+			end
+		end
+
+		if not isRunning or not isCurrentSession() then break end
+
+		zoneIdx += 1
+	end
+
+	if isCurrentSession() then
+		setStatus("Idle")
+	end
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	if not isCurrentSession() then return end
+	isRunning = not isRunning
+	if isRunning then
+		toggleBtn.Text = "AUTO FARM: ON"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(52, 168, 95)
+		setStatus("Memulai berurutan dari Zone1...")
+		task.spawn(runFarmLoop)
+	else
+		toggleBtn.Text = "AUTO FARM: OFF"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(210, 65, 75)
+		setStatus("Dihentikan")
+	end
+end)
