@@ -1,5 +1,5 @@
 -- LocalScript: Auto Tree Farm (workspace.Lobby.TreeZones -> Zone1 s/d Zone29)
--- STAY_AT_MODEL_SECONDS = 0.2 detik murni, cepat & anti-timpa antar eksekusi
+-- STAY_AT_MODEL_SECONDS = 0.2s, auto-restart dari awal jika player terdiam/stuck
 -- Letakkan di: StarterPlayer > StarterPlayerScripts
 
 local Players = game:GetService("Players")
@@ -34,9 +34,10 @@ end
 -- ==========================================
 local START_ZONE = 1
 local END_ZONE = 29
-local STAY_AT_MODEL_SECONDS = 0.05 -- Durasi tepat 0.2 detik di tiap model
+local STAY_AT_MODEL_SECONDS = 0.2 -- Durasi tepat 0.2 detik di tiap model
 local ARRIVAL_DISTANCE = 9
 local MAX_WALK_SECONDS = 1.2
+local IDLE_STUCK_SECONDS = 2.5 -- Jika terdiam/tidak bergerak selama 2.5s saat aktif, ulang dari awal
 
 local isRunning = false
 local currentStatus = "Idle"
@@ -729,16 +730,27 @@ local function ensureAutoSwingGreen()
 	end
 end
 
+-- Berjalan normal menggunakan Humanoid:MoveTo (tanpa mengubah kecepatan bawaan game)
+-- Mengembalikan "REACHED", "SKIP", atau "STUCK_RESTART" jika player terdiam/stuck tidak bergerak
 local function walkToTarget(treeModel)
 	local walkStart = os.clock()
-	local lastPos = nil
+	local idleAnchorPos = nil
+	local idleSince = os.clock()
 	local lastJumpCheck = os.clock()
 
 	while isRunning and isCurrentSession() and not isTreeAlreadyChoppedOrEmpty(treeModel) do
 		local humanoid, root = getCharacterParts()
 		if not humanoid or not root then
+			if (os.clock() - idleSince) >= IDLE_STUCK_SECONDS then
+				return "STUCK_RESTART"
+			end
 			task.wait(0.03)
 			continue
+		end
+
+		if humanoid.Sit then
+			humanoid.Sit = false
+			humanoid.Jump = true
 		end
 
 		local targetPos = getTargetPosition(treeModel)
@@ -754,15 +766,25 @@ local function walkToTarget(treeModel)
 
 		humanoid:MoveTo(targetPos)
 
+		-- Pantau apakah player benar-benar bergeser dari posisi diamnya
+		if not idleAnchorPos then
+			idleAnchorPos = currentPos
+			idleSince = os.clock()
+		else
+			if (currentPos - idleAnchorPos).Magnitude >= 1.2 then
+				idleAnchorPos = currentPos
+				idleSince = os.clock()
+			elseif (os.clock() - idleSince) >= IDLE_STUCK_SECONDS then
+				return "STUCK_RESTART"
+			end
+		end
+
 		if (os.clock() - walkStart) >= MAX_WALK_SECONDS then
 			return "SKIP"
 		end
 
 		if (os.clock() - lastJumpCheck) >= 0.6 then
-			if lastPos and (currentPos - lastPos).Magnitude < 1.0 then
-				humanoid.Jump = true
-			end
-			lastPos = currentPos
+			humanoid.Jump = true
 			lastJumpCheck = os.clock()
 		end
 
@@ -800,6 +822,8 @@ local function runFarmLoop()
 		ensureAutoSwingGreen()
 
 		local skippedModels = {}
+		local restartFromStart = false
+		local zoneStartClock = os.clock()
 
 		while isRunning and isCurrentSession() and enabledZones[zoneIdx] do
 			local unchoppedModels = getUnchoppedTreeModels(treesFolder, skippedModels)
@@ -813,6 +837,11 @@ local function runFarmLoop()
 			local moveState = walkToTarget(treeModel)
 			if not isRunning or not isCurrentSession() then break end
 
+			if moveState == "STUCK_RESTART" then
+				restartFromStart = true
+				break
+			end
+
 			if moveState == "SKIP" or isTreeAlreadyChoppedOrEmpty(treeModel) then
 				skippedModels[treeModel] = true
 				continue
@@ -822,7 +851,6 @@ local function runFarmLoop()
 				ensureAutoSwingGreen()
 				setStatus(string.format("Zone%d | %s (0.2s)", zoneIdx, treeModel.Name))
 
-				-- Durasi tepat 0.2 detik murni di model
 				local stayEnd = os.clock() + STAY_AT_MODEL_SECONDS
 				while isRunning and isCurrentSession() and os.clock() < stayEnd do
 					if isTreeAlreadyChoppedOrEmpty(treeModel) then
@@ -837,7 +865,20 @@ local function runFarmLoop()
 
 		if not isRunning or not isCurrentSession() then break end
 
-		zoneIdx += 1
+		if restartFromStart then
+			setStatus("Terdeteksi diam/stuck! Mengulang dari awal...", true)
+			zoneIdx = START_ZONE
+			task.wait(0.1)
+		else
+			-- Cadangan: jika di satu zone tidak ada progres gerakan sama sekali selama IDLE_STUCK_SECONDS
+			local _, rootNow = getCharacterParts()
+			if not rootNow and (os.clock() - zoneStartClock) >= IDLE_STUCK_SECONDS then
+				setStatus("Karakter tidak siap, ulang dari awal...", true)
+				zoneIdx = START_ZONE
+			else
+				zoneIdx += 1
+			end
+		end
 	end
 
 	if isCurrentSession() then
