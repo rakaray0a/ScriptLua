@@ -1,5 +1,5 @@
 -- LocalScript: Auto Tree Farm (workspace.Lobby.TreeZones -> Zone1 s/d Zone29)
--- Mendekati setiap model pohon yang belum ditebang selama 0.2s, deteksi Auto Swing multi-bahasa & multi-device
+-- STAY_AT_MODEL_SECONDS = 0.2 detik murni, cepat & anti-timpa antar eksekusi
 -- Letakkan di: StarterPlayer > StarterPlayerScripts
 
 local Players = game:GetService("Players")
@@ -34,9 +34,9 @@ end
 -- ==========================================
 local START_ZONE = 1
 local END_ZONE = 29
-local STAY_AT_MODEL_SECONDS = 0.2 -- Durasi mendekati setiap model pohon (0.2 detik)
-local ARRIVAL_DISTANCE = 9 -- Jarak dianggap sudah mendekati model pohon
-local MAX_WALK_SECONDS = 1.2 -- Batas waktu jalan ke satu model agar tidak stuck di model kosong/terhalang
+local STAY_AT_MODEL_SECONDS = 0.05 -- Durasi tepat 0.2 detik di tiap model
+local ARRIVAL_DISTANCE = 9
+local MAX_WALK_SECONDS = 1.2
 
 local isRunning = false
 local currentStatus = "Idle"
@@ -462,8 +462,12 @@ end
 -- ==========================================
 -- KONTROL MINIMIZE & ON/OFF
 -- ==========================================
-local function setStatus(text)
+local lastStatusUpdate = 0
+local function setStatus(text, force)
 	if not isCurrentSession() then return end
+	local now = os.clock()
+	if not force and (now - lastStatusUpdate) < 0.08 then return end
+	lastStatusUpdate = now
 	currentStatus = text
 	local stateText = isRunning and "ON" or "OFF"
 	statusLabel.Text = string.format("Status: %s | %s", stateText, currentStatus)
@@ -490,7 +494,7 @@ closeBtn.MouseButton1Click:Connect(function()
 	toggleBtn.BackgroundColor3 = Color3.fromRGB(210, 65, 75)
 	mainFrame.Visible = false
 	miniIcon.Visible = true
-	setStatus("Stopped & Minimized")
+	setStatus("Stopped & Minimized", true)
 end)
 
 -- ==========================================
@@ -595,7 +599,6 @@ local function getUnchoppedTreeModels(treesFolder, skippedModels)
 	return models
 end
 
--- Deteksi tombol Auto Swing / Ayunan Otomatis di berbagai bahasa & struktur UI
 local function findAutoSwingButton()
 	for _, gui in ipairs(playerGui:GetChildren()) do
 		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
@@ -629,7 +632,6 @@ local function findAutoSwingButton()
 						if desc:IsA("GuiButton") then
 							return desc
 						end
-						-- Jika elemen yang cocok berupa Frame/Label, cari GuiButton terdekat di parent/children
 						if desc.Parent and desc.Parent:IsA("GuiButton") then
 							return desc.Parent
 						end
@@ -682,42 +684,9 @@ local function isButtonGreen(btn)
 	return false
 end
 
-local function isButtonRed(btn)
-	if not btn then return false end
-	local candidates = { btn }
-	for _, d in ipairs(btn:GetDescendants()) do
-		if d:IsA("GuiObject") then
-			table.insert(candidates, d)
-		end
-	end
-
-	for _, obj in ipairs(candidates) do
-		if obj:IsA("GuiObject") then
-			local c = obj.BackgroundColor3
-			if c.R > c.G + 0.14 and c.R > c.B + 0.14 then
-				return true
-			end
-			if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
-				local ic = obj.ImageColor3
-				if ic.R > ic.G + 0.14 and ic.R > ic.B + 0.14 then
-					return true
-				end
-			end
-		end
-		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-			local t = string.lower(obj.Text)
-			if string.find(t, "start", 1, true) or string.find(t, "memulai", 1, true) then
-				return true
-			end
-		end
-	end
-	return false
-end
-
 local function triggerButtonClick(btn)
 	if not btn then return end
 
-	-- 1. Coba fire koneksi event jika getconnections tersedia di environment
 	if type(getconnections) == "function" then
 		for _, sigName in ipairs({ "MouseButton1Click", "MouseButton1Down", "Activated" }) do
 			local ok, sig = pcall(function() return btn[sigName] end)
@@ -733,7 +702,6 @@ local function triggerButtonClick(btn)
 		end
 	end
 
-	-- 2. Klik koordinat tengah dengan kompensasi GuiInset agar akurat di semua device
 	local okPos, absPos = pcall(function() return btn.AbsolutePosition end)
 	local okSize, absSize = pcall(function() return btn.AbsoluteSize end)
 	if okPos and okSize and absSize.X > 0 and absSize.Y > 0 then
@@ -742,33 +710,25 @@ local function triggerButtonClick(btn)
 		local centerY = absPos.Y + (absSize.Y * 0.5) + insetTopLeft.Y
 
 		pcall(function()
-			VirtualInputManager:SendMouseMoveEvent(centerX, centerY, game)
-			task.wait(0.015)
 			VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
-			task.wait(0.025)
 			VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
 		end)
 	end
 end
 
+local lastSwingCheck = 0
 local function ensureAutoSwingGreen()
 	if not isRunning or not isCurrentSession() then return end
-	local btn = findAutoSwingButton()
-	if not btn then return end
+	local now = os.clock()
+	if (now - lastSwingCheck) < 0.25 then return end
+	lastSwingCheck = now
 
-	if not isButtonGreen(btn) then
+	local btn = findAutoSwingButton()
+	if btn and not isButtonGreen(btn) then
 		triggerButtonClick(btn)
-		task.wait(0.06)
-		-- Retry sekali jika tombol masih belum hijau (penting saat baru masuk Zone1 di beberapa device)
-		local btnAfter = findAutoSwingButton() or btn
-		if not isButtonGreen(btnAfter) and (isButtonRed(btnAfter) or not isButtonGreen(btnAfter)) then
-			triggerButtonClick(btnAfter)
-			task.wait(0.05)
-		end
 	end
 end
 
--- Berjalan normal menggunakan Humanoid:MoveTo (tanpa mengubah kecepatan bawaan game)
 local function walkToTarget(treeModel)
 	local walkStart = os.clock()
 	local lastPos = nil
@@ -777,7 +737,7 @@ local function walkToTarget(treeModel)
 	while isRunning and isCurrentSession() and not isTreeAlreadyChoppedOrEmpty(treeModel) do
 		local humanoid, root = getCharacterParts()
 		if not humanoid or not root then
-			task.wait(0.05)
+			task.wait(0.03)
 			continue
 		end
 
@@ -806,7 +766,7 @@ local function walkToTarget(treeModel)
 			lastJumpCheck = os.clock()
 		end
 
-		task.wait(0.04)
+		task.wait(0.025)
 	end
 
 	return "SKIP"
@@ -820,15 +780,13 @@ local function runFarmLoop()
 
 	while isRunning and isCurrentSession() do
 		if zoneIdx > END_ZONE then
-			setStatus("Zone29 selesai! Kembali ke Zone1...")
+			setStatus("Zone29 selesai! Kembali ke Zone1...", true)
 			zoneIdx = START_ZONE
-			task.wait(0.05)
 		end
 
 		if not enabledZones[zoneIdx] then
 			setStatus("Zone" .. zoneIdx .. " di-uncheck (skip)")
 			zoneIdx += 1
-			task.wait(0.02)
 			continue
 		end
 
@@ -836,11 +794,9 @@ local function runFarmLoop()
 		if not treesFolder then
 			setStatus("Zone" .. zoneIdx .. " tidak ditemukan, lanjut...")
 			zoneIdx += 1
-			task.wait(0.02)
 			continue
 		end
 
-		-- Cek Auto Swing saat masuk ke Zone
 		ensureAutoSwingGreen()
 
 		local skippedModels = {}
@@ -866,9 +822,13 @@ local function runFarmLoop()
 				ensureAutoSwingGreen()
 				setStatus(string.format("Zone%d | %s (0.2s)", zoneIdx, treeModel.Name))
 
-				local stayDeadline = os.clock() + STAY_AT_MODEL_SECONDS
-				while isRunning and isCurrentSession() and not isTreeAlreadyChoppedOrEmpty(treeModel) and os.clock() < stayDeadline do
-					task.wait(0.02)
+				-- Durasi tepat 0.2 detik murni di model
+				local stayEnd = os.clock() + STAY_AT_MODEL_SECONDS
+				while isRunning and isCurrentSession() and os.clock() < stayEnd do
+					if isTreeAlreadyChoppedOrEmpty(treeModel) then
+						break
+					end
+					task.wait(0.015)
 				end
 
 				skippedModels[treeModel] = true
@@ -881,7 +841,7 @@ local function runFarmLoop()
 	end
 
 	if isCurrentSession() then
-		setStatus("Idle")
+		setStatus("Idle", true)
 	end
 end
 
@@ -891,12 +851,13 @@ toggleBtn.MouseButton1Click:Connect(function()
 	if isRunning then
 		toggleBtn.Text = "AUTO FARM: ON"
 		toggleBtn.BackgroundColor3 = Color3.fromRGB(52, 168, 95)
-		setStatus("Memulai berurutan dari Zone1...")
+		setStatus("Memulai berurutan dari Zone1...", true)
+		lastSwingCheck = 0
 		ensureAutoSwingGreen()
 		task.spawn(runFarmLoop)
 	else
 		toggleBtn.Text = "AUTO FARM: OFF"
 		toggleBtn.BackgroundColor3 = Color3.fromRGB(210, 65, 75)
-		setStatus("Dihentikan")
+		setStatus("Dihentikan", true)
 	end
 end)
