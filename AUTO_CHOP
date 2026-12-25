@@ -1,10 +1,11 @@
 -- LocalScript: Auto Tree Farm (workspace.Lobby.TreeZones -> Zone1 s/d Zone29)
--- Cepat (stay 0.2s), lewati model kosong / sudah ditebang, urut Zone1 -> Zone29
+-- Mendekati setiap model pohon yang belum ditebang selama 0.2s, deteksi Auto Swing multi-bahasa & multi-device
 -- Letakkan di: StarterPlayer > StarterPlayerScripts
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
@@ -557,7 +558,6 @@ local function isTreeAlreadyChoppedOrEmpty(treeModel)
 		end
 	end
 
-	-- Kosong jika tidak ada part terlihat, atau sudah ditebang jika tidak ada indikator pohon utuh
 	if not hasVisiblePart then
 		return true
 	end
@@ -595,24 +595,52 @@ local function getUnchoppedTreeModels(treesFolder, skippedModels)
 	return models
 end
 
+-- Deteksi tombol Auto Swing / Ayunan Otomatis di berbagai bahasa & struktur UI
 local function findAutoSwingButton()
 	for _, gui in ipairs(playerGui:GetChildren()) do
 		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
 			for _, desc in ipairs(gui:GetDescendants()) do
-				if desc:IsA("GuiButton") and desc.Visible then
+				if desc:IsA("GuiObject") and desc.Visible then
 					local nameLower = string.lower(desc.Name)
-					local matched = string.find(nameLower, "autoswing") or string.find(nameLower, "auto_swing") or string.find(nameLower, "swing")
+					local matched = string.find(nameLower, "autoswing", 1, true)
+						or string.find(nameLower, "auto_swing", 1, true)
+						or string.find(nameLower, "swing", 1, true)
+						or string.find(nameLower, "ayunan", 1, true)
+
 					if not matched then
 						for _, txt in ipairs(desc:GetDescendants()) do
 							if txt:IsA("TextLabel") or txt:IsA("TextButton") then
-								if string.find(string.lower(txt.Text), "auto swing") then
+								local t = string.lower(txt.Text)
+								if string.find(t, "auto swing", 1, true)
+									or string.find(t, "ayunan otomatis", 1, true)
+									or string.find(t, "klik untuk memulai", 1, true)
+									or string.find(t, "klik untuk berhenti", 1, true)
+									or string.find(t, "click to start", 1, true)
+									or string.find(t, "click to stop", 1, true)
+								then
 									matched = true
 									break
 								end
 							end
 						end
 					end
+
 					if matched then
+						if desc:IsA("GuiButton") then
+							return desc
+						end
+						-- Jika elemen yang cocok berupa Frame/Label, cari GuiButton terdekat di parent/children
+						if desc.Parent and desc.Parent:IsA("GuiButton") then
+							return desc.Parent
+						end
+						local parentBtn = desc:FindFirstAncestorOfClass("GuiButton")
+						if parentBtn then
+							return parentBtn
+						end
+						local childBtn = desc:FindFirstChildWhichIsA("GuiButton", true)
+						if childBtn then
+							return childBtn
+						end
 						return desc
 					end
 				end
@@ -624,13 +652,29 @@ end
 
 local function isButtonGreen(btn)
 	if not btn then return false end
-	local c = btn.BackgroundColor3
-	if c.G > c.R + 0.15 and c.G > c.B + 0.15 then
-		return true
+	local candidates = { btn }
+	for _, d in ipairs(btn:GetDescendants()) do
+		if d:IsA("GuiObject") then
+			table.insert(candidates, d)
+		end
 	end
-	for _, desc in ipairs(btn:GetDescendants()) do
-		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-			if string.find(string.lower(desc.Text), "stop") then
+
+	for _, obj in ipairs(candidates) do
+		if obj:IsA("GuiObject") then
+			local c = obj.BackgroundColor3
+			if c.G > c.R + 0.14 and c.G > c.B + 0.14 then
+				return true
+			end
+			if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+				local ic = obj.ImageColor3
+				if ic.G > ic.R + 0.14 and ic.G > ic.B + 0.14 then
+					return true
+				end
+			end
+		end
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+			local t = string.lower(obj.Text)
+			if string.find(t, "stop", 1, true) or string.find(t, "berhenti", 1, true) then
 				return true
 			end
 		end
@@ -640,13 +684,29 @@ end
 
 local function isButtonRed(btn)
 	if not btn then return false end
-	local c = btn.BackgroundColor3
-	if c.R > c.G + 0.15 and c.R > c.B + 0.15 then
-		return true
+	local candidates = { btn }
+	for _, d in ipairs(btn:GetDescendants()) do
+		if d:IsA("GuiObject") then
+			table.insert(candidates, d)
+		end
 	end
-	for _, desc in ipairs(btn:GetDescendants()) do
-		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-			if string.find(string.lower(desc.Text), "start") then
+
+	for _, obj in ipairs(candidates) do
+		if obj:IsA("GuiObject") then
+			local c = obj.BackgroundColor3
+			if c.R > c.G + 0.14 and c.R > c.B + 0.14 then
+				return true
+			end
+			if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+				local ic = obj.ImageColor3
+				if ic.R > ic.G + 0.14 and ic.R > ic.B + 0.14 then
+					return true
+				end
+			end
+		end
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+			local t = string.lower(obj.Text)
+			if string.find(t, "start", 1, true) or string.find(t, "memulai", 1, true) then
 				return true
 			end
 		end
@@ -656,28 +716,59 @@ end
 
 local function triggerButtonClick(btn)
 	if not btn then return end
-	local absPos = btn.AbsolutePosition
-	local absSize = btn.AbsoluteSize
-	local centerX = absPos.X + (absSize.X * 0.5)
-	local centerY = absPos.Y + (absSize.Y * 0.5) + 36
 
-	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
-		task.wait(0.02)
-		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
-	end)
+	-- 1. Coba fire koneksi event jika getconnections tersedia di environment
+	if type(getconnections) == "function" then
+		for _, sigName in ipairs({ "MouseButton1Click", "MouseButton1Down", "Activated" }) do
+			local ok, sig = pcall(function() return btn[sigName] end)
+			if ok and sig then
+				pcall(function()
+					for _, conn in ipairs(getconnections(sig)) do
+						if conn.Function then
+							conn:Fire()
+						end
+					end
+				end)
+			end
+		end
+	end
+
+	-- 2. Klik koordinat tengah dengan kompensasi GuiInset agar akurat di semua device
+	local okPos, absPos = pcall(function() return btn.AbsolutePosition end)
+	local okSize, absSize = pcall(function() return btn.AbsoluteSize end)
+	if okPos and okSize and absSize.X > 0 and absSize.Y > 0 then
+		local insetTopLeft = GuiService:GetGuiInset()
+		local centerX = absPos.X + (absSize.X * 0.5)
+		local centerY = absPos.Y + (absSize.Y * 0.5) + insetTopLeft.Y
+
+		pcall(function()
+			VirtualInputManager:SendMouseMoveEvent(centerX, centerY, game)
+			task.wait(0.015)
+			VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
+			task.wait(0.025)
+			VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+		end)
+	end
 end
 
 local function ensureAutoSwingGreen()
 	if not isRunning or not isCurrentSession() then return end
 	local btn = findAutoSwingButton()
-	if btn and not isButtonGreen(btn) and isButtonRed(btn) then
+	if not btn then return end
+
+	if not isButtonGreen(btn) then
 		triggerButtonClick(btn)
+		task.wait(0.06)
+		-- Retry sekali jika tombol masih belum hijau (penting saat baru masuk Zone1 di beberapa device)
+		local btnAfter = findAutoSwingButton() or btn
+		if not isButtonGreen(btnAfter) and (isButtonRed(btnAfter) or not isButtonGreen(btnAfter)) then
+			triggerButtonClick(btnAfter)
+			task.wait(0.05)
+		end
 	end
 end
 
--- Jalan normal menggunakan Humanoid:MoveTo (tanpa mengubah kecepatan bawaan game)
--- Mengembalikan true jika sampai, "SKIP" jika model kosong/tidak tercapai dalam MAX_WALK_SECONDS
+-- Berjalan normal menggunakan Humanoid:MoveTo (tanpa mengubah kecepatan bawaan game)
 local function walkToTarget(treeModel)
 	local walkStart = os.clock()
 	local lastPos = nil
@@ -703,7 +794,6 @@ local function walkToTarget(treeModel)
 
 		humanoid:MoveTo(targetPos)
 
-		-- Jika melebihi batas waktu jalan ke model ini (misal model kosong/terhalang), lewati ke model lain
 		if (os.clock() - walkStart) >= MAX_WALK_SECONDS then
 			return "SKIP"
 		end
@@ -750,6 +840,9 @@ local function runFarmLoop()
 			continue
 		end
 
+		-- Cek Auto Swing saat masuk ke Zone
+		ensureAutoSwingGreen()
+
 		local skippedModels = {}
 
 		while isRunning and isCurrentSession() and enabledZones[zoneIdx] do
@@ -778,7 +871,6 @@ local function runFarmLoop()
 					task.wait(0.02)
 				end
 
-				-- Setelah 0.2 detik, tandai model ini sudah dikunjungi pada putaran ini agar tidak stuck berulang
 				skippedModels[treeModel] = true
 			end
 		end
@@ -800,6 +892,7 @@ toggleBtn.MouseButton1Click:Connect(function()
 		toggleBtn.Text = "AUTO FARM: ON"
 		toggleBtn.BackgroundColor3 = Color3.fromRGB(52, 168, 95)
 		setStatus("Memulai berurutan dari Zone1...")
+		ensureAutoSwingGreen()
 		task.spawn(runFarmLoop)
 	else
 		toggleBtn.Text = "AUTO FARM: OFF"
